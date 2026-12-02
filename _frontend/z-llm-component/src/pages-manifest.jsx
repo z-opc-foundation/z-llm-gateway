@@ -5,6 +5,7 @@ import Model from './pages/Model'
 
 export {default as Provider} from './pages/Provider'
 export {default as Model} from './pages/Model'
+export {default as LlmApp} from './pages/LlmApp.jsx'
 import HomePage from './pages/HomePage'
 import ComponentDocPage from './pages/ComponentDoc.jsx'
 
