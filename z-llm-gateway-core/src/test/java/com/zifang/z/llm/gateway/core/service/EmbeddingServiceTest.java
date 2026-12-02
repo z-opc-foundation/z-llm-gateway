@@ -19,6 +19,9 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -149,5 +152,71 @@ public class EmbeddingServiceTest {
                 TestFixtures.key("k1", "sk-k1", null, null));
         assertEquals("bge-m3", upstream.lastCall().field("model").asText());
         assertEquals("openai/bge-m3", out.getModel());
+    }
+
+    /** 多模态向量: 带图的输入走 DashScope 的 contents 形状, 文本与图片同列. */
+    @Test
+    public void imageInputGoesToDashScopeContentsShape() {
+        props.setEmbeddingVendor("dashscope");
+        EmbeddingsRequest r = new EmbeddingsRequest();
+        r.setModel("multimodal-embedding-v1");
+        List<Object> items = new ArrayList<>();
+        items.add("这张图里有什么");
+        Map<String, Object> img = new LinkedHashMap<>();
+        img.put("image", "https://example.com/a.png");
+        items.add(img);
+        r.setInput(items);
+        upstream.enqueue("{\"output\":{\"embeddings\":["
+                + "{\"index\":1,\"embedding\":[0.2]},{\"index\":0,\"embedding\":[0.1]}]}}");
+
+        EmbeddingsResponse out = service.embed(r, TestFixtures.key("k1", "sk-k1", null, null));
+
+        FakeUpstreamHttp.Call call = upstream.lastCall();
+        assertTrue(call.url, call.url.endsWith("/services/embeddings/text-embedding/text-embedding"));
+        assertEquals("这张图里有什么",
+                call.field("input").path("contents").at(0).path("text").asText());
+        assertEquals("https://example.com/a.png",
+                call.field("input").path("contents").at(1).path("image").asText());
+        assertEquals(2, out.getData().size());
+    }
+
+    /** 其它 vendor 不接多模态向量, 显式 400 而不是把图片静默丢掉. */
+    @Test
+    public void imageInputIsRejectedForVendorsWithoutMultimodalEmbeddings() {
+        EmbeddingsRequest r = new EmbeddingsRequest();
+        r.setModel("openai/text-embedding-3-small");
+        List<Object> items = new ArrayList<>();
+        Map<String, Object> img = new LinkedHashMap<>();
+        img.put("image", "https://example.com/a.png");
+        items.add(img);
+        r.setInput(items);
+        try {
+            service.embed(r, TestFixtures.key("k1", "sk-k1", null, null));
+            fail("带图输入投给没有多模态向量端点的 vendor 必须报错");
+        } catch (GatewayException expected) {
+            assertEquals(400, expected.getHttpStatus());
+            assertTrue(expected.getMessage().contains("no multimodal embeddings endpoint"));
+        }
+        assertEquals(0, upstream.callCount());
+    }
+
+    /** 认不出的 input 形状必须显式报错, 静默丢弃会让下游向量错位. */
+    @Test
+    public void unrecognizedInputShapeIsRejected() {
+        EmbeddingsRequest r = new EmbeddingsRequest();
+        r.setModel("openai/text-embedding-3-small");
+        List<Object> items = new ArrayList<>();
+        Map<String, Object> junk = new LinkedHashMap<>();
+        junk.put("foo", "bar");
+        items.add(junk);
+        r.setInput(items);
+        try {
+            service.embed(r, TestFixtures.key("k1", "sk-k1", null, null));
+            fail("认不出的 input 形状不能被静默丢弃");
+        } catch (GatewayException expected) {
+            assertEquals(400, expected.getHttpStatus());
+            assertTrue(expected.getMessage().contains("'text'/'image'"));
+        }
+        assertEquals(0, upstream.callCount());
     }
 }

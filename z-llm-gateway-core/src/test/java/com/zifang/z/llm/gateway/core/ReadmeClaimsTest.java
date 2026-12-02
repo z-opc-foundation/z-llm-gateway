@@ -644,7 +644,7 @@ public class ReadmeClaimsTest {
     private static List<TextClaim> textClaims() {
         List<TextClaim> list = new ArrayList<>();
 
-        // A. src/main 分模块支数（api 17 / core 25 / starter 3 / config 13 / admin 5）—— 整段比对
+        // A. src/main 分模块支数（api 19 / core 41 / starter 3 / config 25 / admin 7）—— 整段比对
         list.add(new TextClaim("src/main 分模块支数",
                 readme -> {
                     String line = uniqueLine(readme, Pattern.compile("^代码体量实测："), "「代码体量实测」行");
@@ -674,7 +674,7 @@ public class ReadmeClaimsTest {
                 },
                 () -> mainSourceBreakdown(),
                 readme -> replaceOnLine(readme, Pattern.compile("^代码体量实测："),
-                        "api 17", "api 18")));
+                        "api 19", "api 20")));
 
         return list;
     }

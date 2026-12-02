@@ -8,10 +8,13 @@ import com.zifang.z.llm.gateway.core.credential.ApiKeyService;
 import com.zifang.z.llm.gateway.core.registry.LlmCredentialStore;
 import com.zifang.z.llm.gateway.core.registry.LlmProviderRegistry;
 import com.zifang.z.llm.gateway.core.service.RateLimiter;
+import com.zifang.z.llm.gateway.core.usage.CallRecord;
+import com.zifang.z.llm.gateway.core.usage.RingBufferCallRecordSink;
 import com.zifang.z.llm.gateway.core.usage.UsageLedger;
 import com.zifang.z.meta.api.annotation.BizApi;
 import com.zifang.z.meta.api.annotation.BizField;
 import com.zifang.z.meta.api.annotation.BizParam;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -26,6 +29,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * 控制面 REST 端点 — 在 /z-llm/admin/* 下, 与 OpenAI/Anthropic 公网端点隔离.
@@ -44,6 +48,14 @@ public class AdminController {
     private final ApiKeyService apiKeyService;
     private final RateLimiter rateLimiter;
     private final UsageLedger usageLedger;
+
+    /** 可选: 调用明细环形缓冲 (setter 注入, 不破坏既有构造与直接 new 的测试). */
+    private RingBufferCallRecordSink callRecords;
+
+    @Autowired(required = false)
+    public void setCallRecords(RingBufferCallRecordSink callRecords) {
+        this.callRecords = callRecords;
+    }
 
     public AdminController(AdminQueryService query,
                            LlmCredentialStore credentialStore,
@@ -150,6 +162,7 @@ public class AdminController {
         }
         tpl.setTokensPerMinute(toLong(body.get("tokensPerMinute")));
         tpl.setRequestsPerMinute(toInt(body.get("requestsPerMinute")));
+        tpl.setDailyTokenLimit(toLong(body.get("dailyTokenLimit")));
         Integer days = toInt(body.get("expiresInDays"));
         if (days != null && days > 0) {
             tpl.setExpiresAt(System.currentTimeMillis() + days * 86400_000L);
@@ -187,6 +200,83 @@ public class AdminController {
         out.put("id", id);
         out.put("status", "disabled");
         return out;
+    }
+
+    /**
+     * 调用明细 — 逐次调用的查询视图 (与 /usage 的累计台账互补).
+     *
+     * <p>数据源是网关的内存环形缓冲: 只保留最近若干条 (容量 z.llm.call-record-buffer-size),
+     * 重启清零; 更早的明细与长期对账走 DB 落库表. 不返回请求/响应正文 — 缓冲里就没有.
+     *
+     * <p>过滤参数: {@code keyId} (按调用方 key), {@code status} (success / failed),
+     * {@code limit} (返回条数上限, 默认 100, 上限 1000).
+     */
+    @GetMapping("/records")
+    @BizApi(summary = "调用明细查询 (内存环形缓冲)", description = "逐次调用的查询视图, 数据源为网关内存环形缓冲, 重启清零; 支持 keyId/status/limit 过滤.", tags = { "z-llm-gateway" })
+    public Map<String, Object> records(
+            @org.springframework.web.bind.annotation.RequestParam(value = "keyId", required = false)
+            @BizParam(name = "keyId", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String keyId,
+            @org.springframework.web.bind.annotation.RequestParam(value = "status", required = false)
+            @BizParam(name = "status", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String status,
+            @org.springframework.web.bind.annotation.RequestParam(value = "limit", required = false, defaultValue = "100")
+            @BizParam(name = "limit", type = BizField.FieldType.INTEGER, description = "", position = BizParam.Position.QUERY) Integer limit) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (callRecords == null) {
+            out.put("records", new ArrayList<>());
+            out.put("note", "ring buffer not present (z.llm.enabled=false or buffer bean overridden)");
+            return out;
+        }
+        List<Predicate<CallRecord>> filters = new ArrayList<>();
+        if (keyId != null && !keyId.isEmpty()) {
+            filters.add(r -> keyId.equals(r.getApiKeyId()));
+        }
+        if (status != null && !status.isEmpty()) {
+            filters.add(r -> status.equalsIgnoreCase(r.getStatus()));
+        }
+        Predicate<CallRecord> filter = filters.isEmpty() ? null : r -> {
+            for (Predicate<CallRecord> f : filters) {
+                if (!f.test(r)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        int capped = limit == null || limit <= 0 ? 100 : Math.min(limit, 1000);
+        List<CallRecord> latest = callRecords.latest(capped, filter);
+        List<Map<String, Object>> rows = new ArrayList<>(latest.size());
+        for (CallRecord r : latest) {
+            rows.add(recordView(r));
+        }
+        out.put("records", rows);
+        out.put("bufferSize", callRecords.size());
+        out.put("dropped", callRecords.droppedCount());
+        return out;
+    }
+
+    private static Map<String, Object> recordView(CallRecord r) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("requestId", r.getRequestId());
+        m.put("startedAtMs", r.getStartedAtMs());
+        m.put("durationMs", r.getDurationMs());
+        m.put("ttftMs", r.getTtftMs());
+        m.put("apiKeyId", r.getApiKeyId());
+        m.put("tenantCode", r.getTenantCode());
+        m.put("protocol", r.getProtocol());
+        m.put("requestedModel", r.getRequestedModel());
+        m.put("servedModel", r.getServedModel());
+        m.put("vendor", r.getVendor());
+        m.put("credentialAlias", r.getCredentialAlias());
+        m.put("stream", r.isStream());
+        m.put("promptTokens", r.getPromptTokens());
+        m.put("completionTokens", r.getCompletionTokens());
+        m.put("totalTokens", r.getTotalTokens());
+        m.put("cost", r.getCost());
+        m.put("unpriced", r.isUnpriced());
+        m.put("status", r.getStatus());
+        m.put("errorCode", r.getErrorCode());
+        m.put("httpStatus", r.getHttpStatus());
+        m.put("attempts", r.getAttempts());
+        return m;
     }
 
     private static Double toDouble(Object v) {
@@ -255,6 +345,9 @@ public class AdminController {
         m.put("allowedVendors", k.getAllowedVendors());
         m.put("tokensPerMinute", k.getTokensPerMinute());
         m.put("requestsPerMinute", k.getRequestsPerMinute());
+        // 每日 token 闸: 上限 / 当日已用 (限流器计数)
+        m.put("dailyTokenLimit", k.getDailyTokenLimit());
+        m.put("dailyTokensUsed", rateLimiter == null ? 0L : rateLimiter.dailyTokensUsed(k.getId()));
         // 预付额度对账: 上限 / 已用(来自账本) / 剩余
         double used = usageLedger == null ? 0d : usageLedger.totalCost(k);
         Double quota = k.getQuota();

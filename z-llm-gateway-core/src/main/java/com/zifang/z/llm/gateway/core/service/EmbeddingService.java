@@ -15,6 +15,8 @@ import com.zifang.z.llm.gateway.core.resilience.ProviderInvoker;
 import com.zifang.z.llm.gateway.core.router.ModelRouter;
 import com.zifang.z.llm.gateway.core.upstream.UpstreamEndpoints;
 import com.zifang.z.llm.gateway.core.upstream.UpstreamHttp;
+import com.zifang.z.llm.gateway.core.usage.CallRecord;
+import com.zifang.z.llm.gateway.core.usage.CallRecordSink;
 import com.zifang.z.llm.gateway.core.usage.UsageLedger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,6 +50,12 @@ public class EmbeddingService {
     private final RateLimiter rateLimiter;
     private final AccessControl accessControl;
     private final UpstreamHttp http;
+    /** 可选协作者: 调用明细出口; 未注入时不记账明细. */
+    private CallRecordSink callRecordSink;
+
+    public void setCallRecordSink(CallRecordSink callRecordSink) {
+        this.callRecordSink = callRecordSink;
+    }
 
     public EmbeddingService(GatewayProperties properties,
                             LlmCredentialStore credentialStore,
@@ -68,45 +76,112 @@ public class EmbeddingService {
     }
 
     public EmbeddingsResponse embed(EmbeddingsRequest req, ApiKey key) {
-        if (req == null || req.getModel() == null || req.getModel().trim().isEmpty()) {
-            throw GatewayException.invalidRequest("'model' is required");
-        }
-        List<String> inputs = req.inputs();
-        if (inputs.isEmpty()) {
-            throw GatewayException.invalidRequest(
-                    "'input' must be a non-empty string or a non-empty array of strings");
-        }
-        int cap = properties.getMaxEmbeddingBatch();
-        if (cap > 0 && inputs.size() > cap) {
-            throw GatewayException.invalidRequest(
-                    "'input' carries " + inputs.size() + " items, over the gateway batch limit " + cap);
-        }
-
-        ModelRouter.Resolved resolved = route(req.getModel().trim());
-        if (accessControl != null) {
-            accessControl.authorize(key, resolved, null);
-        }
-        final Vendor vendor = resolved.vendor();
-        final String bare = resolved.bareModel();
-        if (!UpstreamEndpoints.supportsEmbeddings(vendor)) {
-            throw GatewayException.invalidRequest(
-                    "vendor " + vendor.code() + " has no embeddings endpoint");
-        }
-
-        JsonCursor raw = invoker.execute(vendor, invoker.attemptsFor(vendor), h -> {
-            LlmCredential cred = credentialStore.findByAlias(h.alias());
-            if (cred == null) {
-                throw GatewayException.internal("credential " + h.alias() + " vanished", null);
+        long startNs = System.nanoTime();
+        long startedAtMs = System.currentTimeMillis();
+        String requestId = java.util.UUID.randomUUID().toString();
+        String requestedModel = req == null ? null : req.getModel();
+        try {
+            if (req == null || req.getModel() == null || req.getModel().trim().isEmpty()) {
+                throw GatewayException.invalidRequest("'model' is required");
             }
-            return http.postJson(UpstreamEndpoints.embeddingsUrl(cred, vendor, bare),
-                    UpstreamEndpoints.headers(cred, vendor),
-                    buildBody(vendor, bare, inputs, req));
-        });
+            List<Map<String, String>> inputs = req.contentItems();
+            if (inputs.isEmpty()) {
+                throw GatewayException.invalidRequest(
+                        "'input' must be a non-empty string/array of strings"
+                                + " or {text}/{image} objects");
+            }
+            int cap = properties.getMaxEmbeddingBatch();
+            if (cap > 0 && inputs.size() > cap) {
+                throw GatewayException.invalidRequest(
+                        "'input' carries " + inputs.size() + " items, over the gateway batch limit " + cap);
+            }
 
-        EmbeddingsResponse out = parse(vendor, raw, inputs.size());
-        out.setModel(resolved.canonical());
-        settle(key, vendor, bare, out.getUsage());
-        return out;
+            ModelRouter.Resolved resolved = route(req.getModel().trim());
+            if (accessControl != null) {
+                accessControl.authorize(key, resolved, null);
+            }
+            if (properties != null && properties.isRejectUnpriced() && usageLedger != null
+                    && !usageLedger.hasPrice(resolved.vendor(), resolved.bareModel())) {
+                throw GatewayException.priceNotConfigured(req.getModel());
+            }
+            final Vendor vendor = resolved.vendor();
+            final String bare = resolved.bareModel();
+            if (!UpstreamEndpoints.supportsEmbeddings(vendor)) {
+                throw GatewayException.invalidRequest(
+                        "vendor " + vendor.code() + " has no embeddings endpoint");
+            }
+            boolean multimodal = hasImage(inputs);
+            if (multimodal && vendor != Vendor.DASHSCOPE) {
+                throw GatewayException.invalidRequest(
+                        "vendor " + vendor.code() + " has no multimodal embeddings endpoint");
+            }
+
+            java.util.concurrent.atomic.AtomicInteger attempts =
+                    new java.util.concurrent.atomic.AtomicInteger(-1);
+            JsonCursor raw = invoker.execute(vendor, invoker.attemptsFor(vendor), h -> {
+                LlmCredential cred = credentialStore.findByAlias(h.alias());
+                if (cred == null) {
+                    throw GatewayException.internal("credential " + h.alias() + " vanished", null);
+                }
+                return http.postJson(UpstreamEndpoints.embeddingsUrl(cred, vendor, bare),
+                        UpstreamEndpoints.headers(cred, vendor),
+                        buildBody(vendor, bare, inputs, req));
+            }, attempts::set);
+
+            EmbeddingsResponse out = parse(vendor, raw, inputs.size());
+            out.setModel(resolved.canonical());
+            UsageLedger.Record rec = settle(key, vendor, bare, out.getUsage());
+            if (callRecordSink != null) {
+                long prompt = rec == null ? 0L : rec.promptTokens();
+                recordCall(new CallRecord()
+                        .setRequestId(requestId)
+                        .setStartedAtMs(startedAtMs)
+                        .setDurationMs(Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L))
+                        .setApiKeyId(key == null ? "internal" : key.getId())
+                        .setTenantCode(key == null ? null : key.getTenantCode())
+                        .setRequestedModel(requestedModel)
+                        .setServedModel(resolved.canonical())
+                        .setVendor(vendor.code())
+                        .setProtocol(CallRecord.PROTOCOL_EMBEDDINGS)
+                        .setPromptTokens(prompt)
+                        .setTotalTokens(prompt)
+                        .setCost(rec == null ? 0d : rec.cost())
+                        .setUnpriced(rec != null && rec.estimated())
+                        .setStatus(CallRecord.STATUS_SUCCESS)
+                        .setAttempts(attempts.get()));
+            }
+            return out;
+        } catch (Throwable t) {
+            if (callRecordSink != null) {
+                String code = t instanceof GatewayException
+                        ? ((GatewayException) t).getCode() : t.getClass().getSimpleName();
+                Integer status = ProviderInvoker.httpStatusOf(t);
+                if (status == null && t instanceof GatewayException) {
+                    status = ((GatewayException) t).getHttpStatus();
+                }
+                recordCall(new CallRecord()
+                        .setRequestId(requestId)
+                        .setStartedAtMs(startedAtMs)
+                        .setDurationMs(Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L))
+                        .setApiKeyId(key == null ? "internal" : key.getId())
+                        .setTenantCode(key == null ? null : key.getTenantCode())
+                        .setRequestedModel(requestedModel)
+                        .setProtocol(CallRecord.PROTOCOL_EMBEDDINGS)
+                        .setStatus(CallRecord.STATUS_FAILED)
+                        .setErrorCode(code)
+                        .setHttpStatus(status)
+                        .setAttempts(-1));
+            }
+            throw t;
+        }
+    }
+
+    private void recordCall(CallRecord record) {
+        try {
+            callRecordSink.record(record);
+        } catch (Throwable t) {
+            log.warn("call-record sink rejected embeddings record: {}", t.getMessage());
+        }
     }
 
     // ---- 路由 ----
@@ -171,22 +246,28 @@ public class EmbeddingService {
 
     // ---- 各家请求体 ----
 
-    Map<String, Object> buildBody(Vendor vendor, String bare, List<String> inputs, EmbeddingsRequest req) {
+    Map<String, Object> buildBody(Vendor vendor, String bare,
+                                  List<Map<String, String>> inputs, EmbeddingsRequest req) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", bare);
+        boolean multimodal = hasImage(inputs);
         switch (vendor) {
             case DASHSCOPE:
-                // 原生形状: input 是对象 {texts: [...]}, 与 OpenAI 的裸数组不同.
+                // 原生形状: input 是对象, 纯文本是 {texts: [...]}, 带图是 {contents: [{text}|{image}]}.
                 Map<String, Object> input = new LinkedHashMap<>();
                 body.put("input", input);
-                input.put("texts", new ArrayList<Object>(inputs));
+                if (multimodal) {
+                    input.put("contents", new ArrayList<Object>(inputs));
+                } else {
+                    input.put("texts", new ArrayList<Object>(textsOf(inputs)));
+                }
                 // 原来是一个空对象, 这里保持同形状.
                 body.put("parameters", new LinkedHashMap<String, Object>());
                 break;
             case GEMINI:
                 List<Object> requests = new ArrayList<>();
                 body.put("requests", requests);
-                for (String text : inputs) {
+                for (String text : textsOf(inputs)) {
                     Map<String, Object> r = new LinkedHashMap<>();
                     requests.add(r);
                     r.put("model", "models/" + bare);
@@ -201,7 +282,7 @@ public class EmbeddingService {
                 }
                 break;
             default:
-                body.put("input", new ArrayList<Object>(inputs));
+                body.put("input", new ArrayList<Object>(textsOf(inputs)));
                 if (req.getDimensions() != null) {
                     body.put("dimensions", req.getDimensions());
                 }
@@ -214,6 +295,23 @@ public class EmbeddingService {
                 break;
         }
         return body;
+    }
+
+    private static boolean hasImage(List<Map<String, String>> inputs) {
+        for (Map<String, String> i : inputs) {
+            if (i.containsKey("image")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> textsOf(List<Map<String, String>> inputs) {
+        List<String> out = new ArrayList<>();
+        for (Map<String, String> i : inputs) {
+            out.add(i.getOrDefault("text", ""));
+        }
+        return out;
     }
 
     private static Map<String, Object> one(String k, Object v) {
@@ -238,8 +336,13 @@ public class EmbeddingService {
                             "dashscope embeddings response has no output.embeddings", null);
                 }
                 for (JsonCursor e : emb.elements()) {
+                    // 文本向量用 text_index, 多模态向量用 index, 两者兼容着读.
+                    JsonCursor idx = e.path("text_index");
+                    if (idx.isMissing() || idx.isNull()) {
+                        idx = e.path("index");
+                    }
                     items.add(new EmbeddingsResponse.Item(
-                            e.path("text_index").asInt(items.size()), readVector(e.path("embedding"))));
+                            idx.asInt(items.size()), readVector(e.path("embedding"))));
                 }
                 long total = raw.path("usage").path("total_tokens").asLong(0L);
                 if (total > 0) {
@@ -299,7 +402,7 @@ public class EmbeddingService {
         return out;
     }
 
-    private void settle(ApiKey key, Vendor vendor, String bare, UsageInfo usage) {
+    private UsageLedger.Record settle(ApiKey key, Vendor vendor, String bare, UsageInfo usage) {
         long prompt = usage == null || usage.getPromptTokens() == null ? 0L : usage.getPromptTokens();
         UsageLedger.Record rec = usageLedger.record(key, vendor, bare, prompt, 0L);
         if (rateLimiter != null && key != null && prompt > 0) {
@@ -311,5 +414,6 @@ public class EmbeddingService {
         if (rec != null && Double.isNaN(rec.cost())) {
             log.warn("embeddings cost came back NaN for {} — check pricing config", bare);
         }
+        return rec;
     }
 }

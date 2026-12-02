@@ -7,6 +7,7 @@ import com.zifang.z.llm.gateway.api.dto.ApiKey;
 import com.zifang.z.llm.gateway.api.dto.EmbeddingsRequest;
 import com.zifang.z.llm.gateway.api.dto.EmbeddingsResponse;
 import com.zifang.z.llm.gateway.api.dto.ErrorResponse;
+import com.zifang.z.llm.gateway.api.dto.RerankRequest;
 import com.zifang.z.llm.gateway.api.dto.UnifiedRequest;
 import com.zifang.z.llm.gateway.api.dto.UnifiedResponse;
 import com.zifang.z.llm.gateway.api.exception.GatewayException;
@@ -17,6 +18,7 @@ import com.zifang.z.llm.gateway.core.router.ModelRouter;
 import com.zifang.z.llm.gateway.core.service.ChatGatewayService;
 import com.zifang.z.llm.gateway.core.service.EmbeddingService;
 import com.zifang.z.llm.gateway.core.service.RateLimiter;
+import com.zifang.z.llm.gateway.core.service.RerankService;
 import com.zifang.z.meta.api.annotation.BizApi;
 import com.zifang.z.meta.api.annotation.BizField;
 import com.zifang.z.meta.api.annotation.BizParam;
@@ -63,16 +65,18 @@ public class OpenAIController {
     private final OpenAIRequestMapper mapper;
     private final ModelRouter modelRouter;
     private final EmbeddingService embeddingService;
+    private final RerankService rerankService;
 
     public OpenAIController(ChatGatewayService gateway, ApiKeyService apiKeyService,
                             RateLimiter rateLimiter, ModelRouter modelRouter,
-                            EmbeddingService embeddingService) {
+                            EmbeddingService embeddingService, RerankService rerankService) {
         this.gateway = gateway;
         this.apiKeyService = apiKeyService;
         this.rateLimiter = rateLimiter;
         this.mapper = new OpenAIRequestMapper();
         this.modelRouter = modelRouter;
         this.embeddingService = embeddingService;
+        this.rerankService = rerankService;
     }
 
     /**
@@ -174,6 +178,30 @@ public class OpenAIController {
             resp.setContentType(MediaType.APPLICATION_JSON_VALUE);
             resp.setCharacterEncoding("UTF-8");
             resp.getWriter().write(JsonUtil.toJsonExcludingNulls(embeddingService.embed(body, key)));
+            resp.getWriter().flush();
+        } finally {
+            rateLimiter.release(key);
+        }
+    }
+
+    /**
+     * POST /v1/rerank — 重排序, Cohere/Jina 形状.
+     *
+     * <p>kernel 的 LlmProvider 没有重排序方法, 这条路由按各家真实端点直连上游
+     * (目前只有 DashScope 有原生 text-rerank), 凭据选择/冷却/failover 与 chat 主链路共用.
+     */
+    @PostMapping(value = "/rerank", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @BizApi(summary = "POST /v1/rerank — 重排序", description = "POST /v1/rerank — 重排序. kernel 的 LlmProvider 没有重排序方法, 这条路由按各家真实端点直连上游 (目前只有 DashScope 有原生 text-rerank), 凭据选择/冷却/failover 与 chat 主链路共用。", tags = { "z-llm-gateway" })
+    public void rerank(@RequestBody @BizParam(name = "body", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.BODY) RerankRequest body,
+                       HttpServletRequest req,
+                       HttpServletResponse resp) throws IOException {
+        ApiKey key = AuthorizationExtractor.requireApiKey(req, apiKeyService);
+        acquireOrThrow(key, resp);
+        try {
+            resp.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            resp.setCharacterEncoding("UTF-8");
+            resp.getWriter().write(JsonUtil.toJsonExcludingNulls(rerankService.rerank(body, key)));
             resp.getWriter().flush();
         } finally {
             rateLimiter.release(key);

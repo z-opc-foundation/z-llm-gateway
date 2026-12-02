@@ -16,6 +16,7 @@ import com.zifang.z.llm.gateway.api.dto.UsageInfo;
 import com.zifang.z.llm.gateway.api.dto.Vendor;
 import com.zifang.z.llm.gateway.api.exception.GatewayException;
 import com.zifang.z.llm.gateway.core.params.ParamTranslator;
+import com.zifang.z.llm.gateway.core.properties.GatewayProperties;
 import com.zifang.z.llm.gateway.core.registry.LlmCredentialStore;
 import com.zifang.z.llm.gateway.core.resilience.ProviderInvoker;
 import com.zifang.z.llm.gateway.core.router.ModelRouter;
@@ -53,6 +54,8 @@ public class MultimodalChatRelay {
     private final UsageLedger usageLedger;
     private final RateLimiter rateLimiter;
     private final UpstreamHttp http;
+    /** 可选: 图片 token 估算要读 {@code z.llm.image-token-estimate-per-image}; 未注入时不拆分计费. */
+    private GatewayProperties properties;
 
     public MultimodalChatRelay(LlmCredentialStore credentialStore,
                                ProviderInvoker invoker,
@@ -64,6 +67,10 @@ public class MultimodalChatRelay {
         this.usageLedger = usageLedger;
         this.rateLimiter = rateLimiter;
         this.http = http;
+    }
+
+    public void setProperties(GatewayProperties properties) {
+        this.properties = properties;
     }
 
     /** 请求里是否带了 kernel 传不下去的非文本 part. */
@@ -85,12 +92,16 @@ public class MultimodalChatRelay {
         private final String credential;
         private final UsageLedger.Record usage;
         private final int chunks;
+        /** 实际尝试的凭据次数 (含失败尝试); 流式为循环计数, 未知记 -1. */
+        private final int attempts;
 
-        RelayResult(UnifiedResponse response, String credential, UsageLedger.Record usage, int chunks) {
+        RelayResult(UnifiedResponse response, String credential, UsageLedger.Record usage,
+                    int chunks, int attempts) {
             this.response = response;
             this.credential = credential;
             this.usage = usage;
             this.chunks = chunks;
+            this.attempts = attempts;
         }
 
         public UnifiedResponse response() {
@@ -108,11 +119,17 @@ public class MultimodalChatRelay {
         public int chunks() {
             return chunks;
         }
+
+        public int attempts() {
+            return attempts;
+        }
     }
 
     public RelayResult chat(UnifiedRequest req, ModelRouter.Resolved resolved, ApiKey key) {
         final Vendor vendor = resolved.vendor();
         final Map<String, Object> body = buildBody(req, resolved, false);
+        java.util.concurrent.atomic.AtomicInteger attempts =
+                new java.util.concurrent.atomic.AtomicInteger(-1);
         JsonCursor raw = invoker.execute(vendor, invoker.attemptsFor(vendor), h -> {
             LlmCredential cred = credentialStore.findByAlias(h.alias());
             if (cred == null) {
@@ -120,11 +137,11 @@ public class MultimodalChatRelay {
             }
             return http.postJson(UpstreamEndpoints.chatUrl(cred, vendor),
                     UpstreamEndpoints.headers(cred, vendor), body);
-        });
+        }, attempts::set);
         UnifiedResponse out = vendor == Vendor.ANTHROPIC
                 ? toAnthropicResponse(raw, resolved) : toResponse(raw, resolved);
-        UsageLedger.Record rec = settle(key, resolved, out.getUsage());
-        return new RelayResult(out, null, rec, 0);
+        UsageLedger.Record rec = settle(key, resolved, out.getUsage(), estimateImageTokens(req));
+        return new RelayResult(out, null, rec, 0, attempts.get());
     }
 
     /**
@@ -155,12 +172,14 @@ public class MultimodalChatRelay {
         }
         int cap = Math.min(invoker.attemptsFor(vendor), pool.size());
         Throwable lastError = null;
+        int attempts = 0;
         for (int i = 0; i < cap; i++) {
             ProviderInvoker.Handle h = pool.get(i);
             LlmCredential cred = credentialStore.findByAlias(h.alias());
             if (cred == null) {
                 continue;
             }
+            attempts = i + 1;
             emitted.set(false);
             // Anthropic 的增量帧不带 id/model, 只在 message_start 出现一次, 因此每次尝试要有一份帧间状态.
             final AnthropicStreamState state = vendor == Vendor.ANTHROPIC
@@ -215,7 +234,8 @@ public class MultimodalChatRelay {
             throw GatewayException.upstreamFailed(
                     "multimodal stream failed after all credentials: " + lastError.getMessage(), lastError);
         }
-        return new RelayResult(null, null, settle(key, resolved, usage[0]), chunkCount[0]);
+        return new RelayResult(null, null, settle(key, resolved, usage[0], estimateImageTokens(req)),
+                chunkCount[0], attempts);
     }
 
     private static void notifyErrorOnce(Consumer<Throwable> onError, AtomicBoolean finished, Throwable t) {
@@ -749,15 +769,43 @@ public class MultimodalChatRelay {
         return v.isScalar() && v.value() instanceof String ? v.asText() : null;
     }
 
-    private UsageLedger.Record settle(ApiKey key, ModelRouter.Resolved resolved, UsageInfo usage) {
+    private UsageLedger.Record settle(ApiKey key, ModelRouter.Resolved resolved, UsageInfo usage,
+                                      long imageTokens) {
         long prompt = usage == null || usage.getPromptTokens() == null ? 0L : usage.getPromptTokens();
         long completion = usage == null || usage.getCompletionTokens() == null ? 0L
                 : usage.getCompletionTokens();
         UsageLedger.Record rec = usageLedger.record(key, resolved.vendor(), resolved.bareModel(),
-                prompt, completion);
+                prompt, completion, imageTokens);
         if (rateLimiter != null && key != null) {
             rateLimiter.recordTokenUsage(key, prompt + completion);
         }
         return rec;
+    }
+
+    /**
+     * 图片 token 估算: 张数 × {@code z.llm.image-token-estimate-per-image}.
+     * 上游 usage 不单列图片 token, 只能按张数折算; 估算值为 0 (默认) 时返回 0,
+     * 图片 token 全部随 prompt 价计.
+     */
+    private long estimateImageTokens(UnifiedRequest req) {
+        if (properties == null) {
+            return 0L;
+        }
+        long per = properties.getImageTokenEstimatePerImage();
+        if (per <= 0 || req == null || req.getMessages() == null) {
+            return 0L;
+        }
+        long count = 0;
+        for (UnifiedMessage m : req.getMessages()) {
+            if (m == null || m.getContents() == null) {
+                continue;
+            }
+            for (ContentPart p : m.getContents()) {
+                if (p != null && p.getImageUrl() != null) {
+                    count++;
+                }
+            }
+        }
+        return count * per;
     }
 }

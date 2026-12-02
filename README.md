@@ -16,7 +16,7 @@ Anthropic 的话，网关负责鉴权（自己签发的 ApiKey）、模型路由
 | **仓库** | `z-llm-gateway`（LLM Gateway，中心化协议面） |
 | **Maven 坐标** | `io.github.yuku123:z-llm-gateway`（聚合 pom）+ `z-llm-gateway-api` / `z-llm-gateway-core` / `z-llm-gateway-starter` / `z-llm-gateway-config` / `z-llm-gateway-admin` |
 | **当前版本** | `0.1.11`（根 POM `<revision>`，CI-friendly versions + 常开 `flatten-maven-plugin`（`oss` 模式，剥 parent）） |
-| **父项目** | `io.github.yuku123:z-boot-parent:1.2.4`（`<relativePath/>` 留空，parent 在 repo1 不在磁盘；2026-09-29 从"无 parent 自包含"迁过来，版本键由 12 格收到 9 格） |
+| **父项目** | `io.github.yuku123:z-boot-parent:1.2.6`（`<relativePath/>` 留空，parent 在 repo1 不在磁盘；2026-09-29 从"无 parent 自包含"迁过来，版本键由 12 格收到 9 格） |
 | **Maven Central** | 已发布并实测（2026-10-24 逐件 ranged GET）：`0.1.9` 的 `z-llm-gateway`（聚合，仅 pom）/ `z-llm-gateway-api` / `z-llm-gateway-core` / `z-llm-gateway-starter` / `z-llm-gateway-config` 全 200；**`z-llm-gateway-admin` 未发**（`0.1.7` / `0.1.8` / `0.1.9` 三版 pom 实测均 404）。`maven-metadata.xml` 的 `latest`/`release` 均为 `0.1.9`。改名前的旧坐标 `z-llm` / `z-llm-api` / `z-llm-core` / `z-llm-starter` / `z-llm-admin` 只到 `0.1.7`（`0.1.8` 起实测 404） |
 | **版本对齐** | 接入面 pin 现在在 `z-boot-parent`（`z-boot-fleet` 文件夹已退役）：`<z-llm.version>0.1.7</z-llm.version>`，**落后本仓 `<revision>0.1.9` 一格**（2026-11-06 已抬到 0.1.10 并发布）——`z-boot-parent` 抬格后本仓这批坐标才会被消费方按 `0.1.7` 解析 |
 | **模块数** | 5（`z-llm-gateway-api` / `z-llm-gateway-core` / `z-llm-gateway-starter` / `z-llm-gateway-config` / `z-llm-gateway-admin`，全部在 reactor 里；`maven.deploy.skip` 命中 0 处，但 admin 仍**不在** Central 上） |
@@ -34,7 +34,7 @@ Anthropic 的话，网关负责鉴权（自己签发的 ApiKey）、模型路由
 
 | 能力 | 实现 | 说明 |
 |------|------|------|
-| OpenAI 协议面 | `controller/OpenAIController` | `POST /v1/chat/completions`（非流式 + SSE）、`POST /v1/embeddings`、`GET /v1/models`、`GET /v1/models/**` |
+| OpenAI 协议面 | `controller/OpenAIController` | `POST /v1/chat/completions`（非流式 + SSE）、`POST /v1/embeddings`、`POST /v1/rerank`、`GET /v1/models`、`GET /v1/models/**` |
 | Anthropic 协议面 | `controller/AnthropicController` | `POST /v1/messages`（含原生事件帧序流式）、`POST /v1/messages/count_tokens` |
 | 调用方鉴权 | `credential/AuthorizationExtractor` + `credential/ApiKeyService` | `Authorization: Bearer <key>`，也认 Anthropic 客户端习惯的 `x-api-key`；过期由 `expiresAt` 判定 |
 | 请求映射 | `mapper/OpenAIRequestMapper`、`mapper/AnthropicRequestMapper` | 线格式 ↔ `UnifiedRequest`；Anthropic 的 `system` 上提/回落、`tool_result` 归位 |
@@ -42,13 +42,19 @@ Anthropic 的话，网关负责鉴权（自己签发的 ApiKey）、模型路由
 | 模型路由 | `router/ModelRouter` | 别名 → vendor 前缀 → provider 能力判定，四步全空才 404 |
 | 凭据保管与 provider 装配 | `registry/LlmCredentialStore`、`registry/LlmProviderRegistry` | 按 `(vendor, alias)` 缓存 kernel provider 实例，凭据变更即重建（复用旧实例会把轮换掉的 key 留在服务路径上） |
 | 跨凭据 failover / 冷却 | `resilience/ProviderInvoker` | 同一 vendor 凭据池内换 key，429/5xx 不直接抛给调用方 |
-| 限流 | `service/RateLimiter` | 按 ApiKey 的 RPM / TPM / 并发三口径，被拒带 `Retry-After` |
+| 限流 | `service/RateLimiter` | 按 ApiKey 的 RPM / TPM / 并发 / 每日 token 四口径，被拒带 `Retry-After` |
 | 用量记账 | `usage/UsageLedger` | 按 `(key, model)` 累计请求数、token、成本；未配单价的模型计入 `unpricedRequests` |
+| 调用明细 | `usage/CallRecord` + `RingBufferCallRecordSink` + `CompositeCallRecordSink` | 逐次调用一条明细（协议/凭据/用量/TTFT/状态），环形缓冲供 admin 查询，监听器扇出落库 |
+| 明细落库 | `z-llm-gateway-config` → `DbUsageRecordSink` | 守护线程异步批量写 `z_llm_gateway_usage_record`，队列满/写库失败丢明细不拖调用链 |
+| 每日限额 | `usage/DailyTokenCounter` + `RateLimiter` | ApiKey 级 `dailyTokenLimit`（Asia/Shanghai 自然日滚动，跨请求实际值记账）；分布式部署由宿主提供 `DailyTokenStore`（z-cache）实现 |
+| 受管凭据防呆 | `registry/LlmCredentialStore#applyManaged` | 配置面推送"从有变全空"时拒绝并保持旧快照（防配错库清空凭据） |
+| 价格体系 | `usage/PriceResolver` + `PriceRegistry` + `z-llm-gateway-config` → `LlmPriceService` | 三价（输入/输出/图片输入）+ 售价折扣 + 版本化标价（`z_llm_gateway_price`，调价即插新版本行留调价记录）；受管价优先于静态 `pricing`，调价后立即生效 |
+| 缺价拒绝 | `z.llm.reject-unpriced` | 打开后没配价的模型 403（`price_not_configured`），不再按 0 成本放行 |
 | 授权边界 | `auth/AccessControl` | 强制 ApiKey 的 `allowed-models` / `allowed-vendors` 白名单与 `max-tokens-limit` |
 | 多模态直连 | `service/MultimodalChatRelay` | 带图请求绕过 kernel provider 直连上游（provider 传不了图） |
 | 向量端点 | `service/EmbeddingService` | 各家 embeddings 形状分形 |
 | 状态码信封 | `controller/GlobalExceptionHandler` | `{"error":{"message","type","code","param"}}` |
-| 自动装配 | `z-llm-gateway-starter` → `ZLlmAutoConfiguration`（13 个 `@Bean`，全部 `zLlm` 前缀）+ `ZLlmCoreScanConfig` | `META-INF/spring.factories` 注册，`z.llm.enabled=true` 才装配 |
+| 自动装配 | `z-llm-gateway-starter` → `ZLlmAutoConfiguration`（18 个 `@Bean`，全部 `zLlm` 前缀）+ `ZLlmCoreScanConfig` | `META-INF/spring.factories` 注册，`z.llm.enabled=true` 才装配 |
 | 控制面 | `z-llm-gateway-admin`：`AdminController` / `AdminUiController` / `AdminQueryService` / `ZLlmAdminAutoConfiguration` | `z.llm.expose-admin=true` 才注册 |
 
 ### vendor 支持口径（只讲代码，不背书连通性）
@@ -78,7 +84,7 @@ Anthropic 的话，网关负责鉴权（自己签发的 ApiKey）、模型路由
 
 ```
 z-llm-gateway/
-├── pom.xml                # 聚合 POM：继承 z-boot-parent:1.2.4，<revision>=0.1.11 单一真源，常开 oss flatten
+├── pom.xml                # 聚合 POM：继承 z-boot-parent:1.2.6，<revision>=0.1.11 单一真源，常开 oss flatten
 ├── LICENSE                # MIT
 ├── z-llm-gateway-api/             # DTO + Vendor 枚举 + GatewayException（只依赖 jackson-annotations，无 Spring）
 ├── z-llm-gateway-core/            # 网关核心：controller / mapper / router / registry / resilience / service / usage / upstream
@@ -87,7 +93,7 @@ z-llm-gateway/
 └── z-llm-gateway-admin/           # 控制面 REST + Thymeleaf 概览页（templates/z-llm-admin/index.html）
 ```
 
-代码体量实测：`src/main/java` 共 74 支（api 17 / core 29 / starter 3 / config 18 / admin 7）；`src/test/java` 的各模块支数**只点名不计数**（api 无测试，config 新建 mapper/auth 单测，core / starter / admin 有）—— 本仓 README 自守卫也落在 core 里，写死即漂。
+代码体量实测：`src/main/java` 共 95 支（api 19 / core 41 / starter 3 / config 25 / admin 7）；`src/test/java` 的各模块支数**只点名不计数**（api 无测试，config 新建 mapper/auth/落库单测，core / starter / admin 有）—— 本仓 README 自守卫也落在 core 里，写死即漂。
 
 下面几条差异都是 POM 与发布层面的实测事实（与 z-ctc 那类仓对照着看最容易踩）：
 
@@ -137,7 +143,7 @@ z-llm-gateway/
 mvn clean install -DskipTests
 ```
 
-构建要求 parent 可解析：`io.github.yuku123:z-boot-parent:1.2.4`（repo1 实测 pom 200）。
+构建要求 parent 可解析：`io.github.yuku123:z-boot-parent:1.2.6`（repo1 实测 pom 200）。
 第三方版本一律走父链（地板 + fleet），模块 POM 里不该再出现字面版本钉。
 
 ### 消费入口：直引 `z-llm-gateway-starter`，还是走聚合 starter
@@ -203,6 +209,7 @@ z:
 | --- | --- | --- | --- |
 | POST | `/v1/chat/completions` | `OpenAIController` | OpenAI 兼容；线格式为蛇形（`max_tokens`、`stop`、`tool_calls`…），非流式与 SSE 流式（`stream` 由 **body** 决定，`?stream=true` 仍兼容） |
 | POST | `/v1/embeddings` | `OpenAIController` | 按各家真实协议直连上游，见 [embeddings](#embeddings) |
+| POST | `/v1/rerank` | `OpenAIController` | Cohere/Jina 形状重排序，直连 DashScope 原生端点，见 [rerank](#rerank) |
 | GET | `/v1/models` | `OpenAIController` | 可路由模型卡（`id`/`owned_by`/`capabilities`/`context_window`/`max_output_tokens`） |
 | GET | `/v1/models/**` | `OpenAIController` | 单个模型查询。用 `**` 而非 `{id}`：OpenAI 的模型 id 本身含斜杠 |
 | POST | `/v1/messages` | `AnthropicController` | Anthropic Messages，含原生事件帧序的流式 |
@@ -231,11 +238,12 @@ z.llm:
 | `GET /z-llm/admin/vendors` | 各 vendor 凭据数与模型数 |
 | `GET /z-llm/admin/vendors/{vendor}/models` | 列模型 |
 | `GET /z-llm/admin/credentials` | 凭据总数与分布（不含 key 原文） |
-| `GET /z-llm/admin/api-keys` | key 清单，**只回显掩码**（头尾各 4 位，≤8 位整串打星）；含 `quota` / `used` / `remaining` / `usageRatio` / `warning` |
-| `POST /z-llm/admin/api-keys` | **签发新 key**：生成 `sk-zopc-***` 并即时注册（下一请求即可调用），明文**仅本次响应返回**；支持 `name` / `ownerId` / `quota` / `allowedModels` / `allowedVendors` / `tokensPerMinute` / `requestsPerMinute` / `expiresInDays` |
+| `GET /z-llm/admin/api-keys` | key 清单，**只回显掩码**（头尾各 4 位，≤8 位整串打星）；含 `quota` / `used` / `remaining` / `usageRatio` / `warning` / `dailyTokenLimit` / `dailyTokensUsed` |
+| `POST /z-llm/admin/api-keys` | **签发新 key**：生成 `sk-zopc-***` 并即时注册（下一请求即可调用），明文**仅本次响应返回**；支持 `name` / `ownerId` / `quota` / `allowedModels` / `allowedVendors` / `tokensPerMinute` / `requestsPerMinute` / `dailyTokenLimit` / `expiresInDays` |
 | `POST /z-llm/admin/api-keys/{id}/quota` | 调额/充值：body `{quota:绝对值}` 或 `{delta:增量}`，立即对该 key 生效（改运行中实例） |
 | `POST /z-llm/admin/api-keys/{id}/disable` | 停用 key：从生效表移除，之后鉴权失败 |
-| `GET /z-llm/admin/rate-limit` | 限流桶快照 |
+| `GET /z-llm/admin/rate-limit` | 限流桶快照（含各 key 当日已用 token） |
+| `GET /z-llm/admin/records` | 调用明细查询（内存环形缓冲，重启清零）：`keyId` / `status` / `limit`（默认 100、封顶 1000）过滤，回 `bufferSize` / `dropped` |
 | `GET /z-llm/admin/usage` | 用量/成本台账（按 ApiKey 与 ApiKey+model 两级，`UsageLedger.snapshot()`） |
 | `GET /z-llm/admin/health` | `status` / `providers` / `credentials` |
 | `GET /z-llm/admin/ui`、`/ui/`、`/ui/index` | Thymeleaf 最小概览页 |
@@ -323,9 +331,14 @@ kernel 没公开常量 —— 是已知重复，不是同一个源）。
 | vendor | 端点 | 请求 | 响应 |
 | --- | --- | --- | --- |
 | `openai` / `deepseek` / `qwen` | `{base}/embeddings` | `input: [...]` | `data[].embedding` |
-| `dashscope` | `{base}/services/embeddings/text-embedding/text-embedding` | `input.texts` | `output.embeddings[].text_index` |
+| `dashscope` | `{base}/services/embeddings/text-embedding/text-embedding` | 纯文本 `input.texts`；带图 `input.contents`（`{text}` / `{image}` 混列） | `output.embeddings[].text_index` |
 | `gemini` | `{base}/v1beta/models/{model}:batchEmbedContents` | `requests[].content.parts[].text` | `embedding[].values`（模型名在路径里） |
 | `anthropic` | — | — | 无向量端点，400 |
+
+多模态向量：`input` 数组里可以混 `{image: "https://…"}` 项（与 `{text: "…"}` 或裸字符串混列），
+只有 `dashscope` 能接（走 `input.contents` 形状）；其它 vendor 遇到带图输入显式 400
+（`no multimodal embeddings endpoint`），认不出的 input 形状也显式 400 —— 任何静默丢弃都会让
+下游把向量按错位的内容存进索引。
 
 三条约束（与代码逐条对齐）：
 
@@ -338,6 +351,23 @@ kernel 没公开常量 —— 是已知重复，不是同一个源）。
   把"上游 0 次调用"一起钉住了）。此前文档写的 413 是 `GatewayException` 里有但没人调的分支
 
 记账只落 prompt 侧（`usage.{prompt_tokens,total_tokens}`），与 OpenAI 形状一致。
+
+### rerank
+
+`POST /v1/rerank` 是网关直连面（kernel 的 `LlmProvider` SPI 同样没有重排序方法），采用
+Cohere/Jina 的行业形状：请求 `{model, query, documents[], top_n, return_documents}`，
+响应 `{results: [{index, relevance_score, document?}], model}`，`results` 按相关度**降序**排列
+（上游乱序回也按分排回），`document` 由网关按 `index` 从请求原文回填、不依赖上游回传。
+
+| vendor | 端点 | 说明 |
+| --- | --- | --- |
+| `dashscope` | `{base}/services/rerank/text-rerank/text-rerank` | 原生 `input.{query,documents}` + `parameters.{top_n,return_documents}` |
+| 其余 vendor | — | 无 rerank 端点，400 `no rerank endpoint`（挡在出网之前） |
+
+路由与 embeddings 同一套补路：裸 rerank 模型名（`gte-rerank`）靠 `z.llm.rerank-vendor` 显式归属，
+未配置时"可 rerank 且有凭据的 vendor 恰好剩一家"自动选中；单次文档条数受
+`z.llm.max-rerank-batch`（默认 0 = 不限）约束。`top_n` 截断在网关侧兜底执行（上游截了也不重复算）。
+这同样只说明代码能为这些 vendor 构造请求，不构成连通性证据。
 
 ### 弹性与状态码
 
@@ -378,7 +408,7 @@ kernel 没公开常量 —— 是已知重复，不是同一个源）。
 
 上表那套状态码只在异常真的落到本类头上时成立。合并进程里有两个坑，0.1.5 各钉了一条：
 
-- **bean 名带 `zLlm` 前缀**（`@Component("zLlmGlobalExceptionHandler")` + `ZLlmAutoConfiguration` 里 13 个
+- **bean 名带 `zLlm` 前缀**（`@Component("zLlmGlobalExceptionHandler")` + `ZLlmAutoConfiguration` 里 18 个
   `@Bean` 同名前缀）。Spring 默认按简单类名首字母小写注册，宿主或另一支 L3 库里只要有同名类，扫描期就
   `ConflictingBeanDefinitionException` 直接起不来，且 `allow-bean-definition-overriding` 救不了。
 - **advice 限定 `basePackages` + `@Order(HIGHEST_PRECEDENCE)`**。Spring 解析异常时按 advice 顺序逐个问
@@ -393,9 +423,11 @@ kernel 没公开常量 —— 是已知重复，不是同一个源）。
 
 ### 限流与记账
 
-按 ApiKey 维度同时限制三个口径：RPM（`requests-per-minute`）、TPM（`tokens-per-minute`）、
-并发数（`z.llm.max-concurrent-requests`）。并发是后加的维度：流式请求长时间占住 servlet 线程，
-只限 RPM 挡不住少量慢请求把线程池打满。
+按 ApiKey 维度同时限制四个口径：RPM（`requests-per-minute`）、TPM（`tokens-per-minute`）、
+并发数（`z.llm.max-concurrent-requests`）、每日 token（ApiKey 的 `dailyTokenLimit`）。并发是后加的维度：
+流式请求长时间占住 servlet 线程，只限 RPM 挡不住少量慢请求把线程池打满；每日额度按
+Asia/Shanghai 自然日滚动（`yyyyMMdd` 桶翻转，无定时任务），沿用"实际值记账"口径——
+把日额度顶穿的最后一笔放行，后续请求拒绝，`Retry-After` 指到次日。
 
 - 上游返回多少 token 就扣多少，不做预估扣费
 - 被拒时响应带 `Retry-After`
@@ -403,7 +435,19 @@ kernel 没公开常量 —— 是已知重复，不是同一个源）。
   查不到单价的那笔按 0 成本计并计入 `unpricedRequests`；`Record.estimated()` 为真表示的是
   **"这台模型没配价"**，不是"上游没回 usage"（旧版文档在此处写反了）。上游确实没回 usage 时，
   这条记录按 prompt/completion 各 0 计
-- 桶与台账都是**单实例内存态**，重启即清零；分布式部署需替换为 z-cache / redis 原子计数器
+- 价格体系（P1）：三价 = 输入 / 输出 / 图片输入（可选，缺省按输入价），售价折扣作用于三价
+  （实收 = 标价 × 折扣）；标价来源两路 —— 静态 `z.llm.pricing` 与 DB 管理价
+  （`z-llm-gateway-config` 的 `LlmPriceService`，表 `z_llm_gateway_price` 版本化，调价即插新版本行、
+  旧行留作调价记录），管理价优先，调价后立即推运行时生效（多实例其它节点经 `/price/sync` 重载）。
+  计费命中的标价版本记进调用明细 `price_version` 供调价对账
+- 缺价拒绝（`z.llm.reject-unpriced=true`）：没配价的模型在 prepare 阶段 403（`price_not_configured`），
+  不再按 0 成本放行
+- 逐次调用明细（协议 / 凭据 / 用量 / TTFT / 状态 / 尝试次数 / 标价版本）进 `CallRecord`：环形缓冲
+  （`z.llm.call-record-buffer-size`）供 `GET /z-llm/admin/records` 查询；引了 `z-llm-gateway-config`
+  且数据源可用时，`DbUsageRecordSink` 守护线程异步批量落 `z_llm_gateway_usage_record`
+  （DDL 在 z-opc `_doc/004_sql/z-opc-schema.sql`），队列满 / 写库失败只丢明细不拖调用链
+- 桶与台账都是**单实例内存态**，重启即清零（明细另有 DB 落库可回看）；分布式部署下每日计数器
+  可由宿主提供 `DailyTokenStore` bean（接 z-cache / redis）替换默认内存实现
 
 ---
 
@@ -430,7 +474,7 @@ kernel 没公开常量 —— 是已知重复，不是同一个源）。
 | `retry.backoff-ms` | `200` | 每次重试前基准退避，按尝试次数线性放大 |
 | `retry.cooldown-ms` | `30000` | 凭据冷却时长 |
 | `model-aliases` | `{}` | 请求 model → 内部 `vendor/model` |
-| `pricing` | `{}` | `"vendor/model"` → 每百万 token 单价；查找顺序为精确 → 裸 model → vendor 前缀 → 后缀匹配 |
+| `pricing` | `{}` | `"vendor/model"` → 单价（每百万 token）：`promptPerMillion` / `completionPerMillion`，可选 `imageInputPerMillion`（图片输入价，缺省按输入价）与 `discount`（售价折扣 (0-1]）；查找顺序为精确 → 裸 model → vendor 前缀 → 后缀匹配。引了 `z-llm-gateway-config` 时 DB 标价（`PriceResolver`）优先于本表 |
 | `currency` | `USD` | 只进 `UsageLedger.snapshot()` 的 `currency` 字段；由 `GET /z-llm/admin/usage` 回显 |
 | `relay-multimodal` | `true` | 带图请求是否绕过 provider 直连上游 |
 | `allow-multimodal-downgrade` | `false` | 不允许转发时是否容忍摊平成文本 |
@@ -439,6 +483,11 @@ kernel 没公开常量 —— 是已知重复，不是同一个源）。
 | `upstream-write-timeout-sec` | `60` | 写超时 |
 | `max-embedding-batch` | `2048` | 单次 `/v1/embeddings` 输入条数上限，超出 400 |
 | `embedding-vendor` | 未设 | 裸 embedding 模型名归属的 vendor |
+| `rerank-vendor` | 未设 | 裸 rerank 模型名归属的 vendor（目前只有 `dashscope` 可 rerank） |
+| `max-rerank-batch` | `0`（不限） | 单次 `/v1/rerank` 文档条数上限，超出 400 |
+| `call-record-buffer-size` | `1000` | 内存环形缓冲容量（调用明细，每条约 400B 堆）；admin `/records` 的数据源 |
+| `reject-unpriced` | `false` | 缺价拒绝：`true` 时未配价模型直接 403（`price_not_configured`），chat / stream / embeddings / rerank / 多模态全部前置拦截 |
+| `image-token-estimate-per-image` | `0`（不拆分） | 每张图片输入的 token 估算值；上游 usage 不单列图片 token，只能按张数折算走图片输入价，0 = 图片 token 随 prompt 价 |
 
 凭据与 key 的值只允许经环境变量注入（`${OPENAI_API_KEY}` / `${ANTHROPIC_API_KEY}` /
 `${GATEWAY_KEY_TEAM_A}` 这类占位），**禁止写进 yml / jar / 镜像层 / 本 README**。
@@ -455,7 +504,7 @@ mvn -B test                          # 全 reactor
 `-am` 不是可省的：不带它时 `z-llm-gateway-api` 会从本地 m2 解析到已发布的旧 jar，新增的 DTO 直接
 `NoClassDefFoundError`。改过 `z-llm-gateway-api` 后要让消费方看到，需要 `mvn install`。
 
-静态计数（2026-10-20 `grep @Test` 实测，**不含**本仓 README 自守卫 `ReadmeClaimsTest`；2026-11-09 增加 `ApiKeyTenantIsolationTest` 后 core 由 181 → 191）：`z-llm-gateway-core` 191 个测试方法、`z-llm-gateway-starter` 2、`z-llm-gateway-admin` 8。
+静态计数（`grep @Test` 实测，**不含**本仓 README 自守卫 `ReadmeClaimsTest`；2026-12-02 P0 计量与限额 + P1 价格体系落地后 core 由 191 → 229、admin 由 8 → 13，P2 协议扩展落地后 core 229 → 240）：`z-llm-gateway-core` 240 个测试方法、`z-llm-gateway-starter` 2、`z-llm-gateway-admin` 13。
 下表是同日全 reactor 跑通的 surefire 读数——两个数一个是静态计数、一个是运行汇总，
 口径不同，不要互相校正（`ProviderInvokerBudgetTest` 的 6 个方法与静态计数一致，
 差额来自 `@ParameterizedTest` 一类不由 `@Test` 计数的用法）：
@@ -535,7 +584,9 @@ repo1 上 `z-llm`/`z-llm-gateway-starter`/`z-llm-gateway-core` 的 `0.1.7` POM �
 - `count_tokens` 是估算值（`ceil(字符数 / 4)`），不是各家 tokenizer 的精确值
 - ApiKey 与凭据只来自配置；`LlmCredentialStore#reload()` 只是重读 `GatewayProperties`，
   没有任何调用方在运行时改它 ⇒ 动态刷新（接 z-config）未做
-- 限流桶与用量台账是单实例内存态，进程重启即清零
+- 限流桶与用量台账是单实例内存态，进程重启即清零（调用明细另有 `DbUsageRecordSink` 落库可回看；
+  每日 token 计数器可由宿主注入 `DailyTokenStore` 换成 z-cache 等分布式实现）
+- 配置面受管凭据推送有"从有变全空"防呆闸：故意清空全部受管凭据需要重启进程生效
 - `dashscope` / `gemini` 的图片不在转发面内（明确报 400，不静默降级）；`anthropic` 无 embeddings 端点
 - 未鉴权 + 坏 body 是 400 而不是 401：body 解析发生在 controller 方法体之前，鉴权在方法体里，
   顺序改不动（要挪得先加 filter/interceptor）

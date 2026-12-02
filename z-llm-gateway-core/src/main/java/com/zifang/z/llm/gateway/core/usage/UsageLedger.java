@@ -35,13 +35,20 @@ public class UsageLedger {
         private final long completionTokens;
         private final double cost;
         private final boolean estimated;
+        private final long priceVersion;
 
         public Record(String model, long promptTokens, long completionTokens, double cost, boolean estimated) {
+            this(model, promptTokens, completionTokens, cost, estimated, 0L);
+        }
+
+        public Record(String model, long promptTokens, long completionTokens, double cost,
+                      boolean estimated, long priceVersion) {
             this.model = model;
             this.promptTokens = promptTokens;
             this.completionTokens = completionTokens;
             this.cost = cost;
             this.estimated = estimated;
+            this.priceVersion = priceVersion;
         }
 
         public String model() {
@@ -63,6 +70,11 @@ public class UsageLedger {
         public boolean estimated() {
             return estimated;
         }
+
+        /** 计费命中的标价版本: 静态配置价 = 0, 未配价 = -1. */
+        public long priceVersion() {
+            return priceVersion;
+        }
     }
 
     private static final class Bucket {
@@ -76,6 +88,8 @@ public class UsageLedger {
     }
 
     private final GatewayProperties properties;
+    /** 有效价解析器 (DB 管理价); null = 只用静态配置价. */
+    private volatile PriceResolver priceResolver;
     /** keyId → bucket. */
     private final ConcurrentHashMap<String, Bucket> byKey = new ConcurrentHashMap<>();
     /** "keyId|model" → bucket. */
@@ -87,19 +101,41 @@ public class UsageLedger {
         this.properties = properties;
     }
 
+    /** 注入受管价解析器 (z-llm-gateway-config 的 DB 标价); 先于静态配置命中. */
+    public void setPriceResolver(PriceResolver resolver) {
+        this.priceResolver = resolver;
+    }
+
     public Record record(ApiKey key, Vendor vendor, String bareModel,
                          long promptTokens, long completionTokens) {
+        return record(key, vendor, bareModel, promptTokens, completionTokens, 0L);
+    }
+
+    /**
+     * 记账 (含图片输入拆分).
+     *
+     * <p>{@code imageTokens} 是 promptTokens 的子集 — 上游 usage 不单列图片 token,
+     * 网关按"张数 × 估算值"拆出, 这部分走图片输入价, 其余 prompt 走输入价;
+     * 未单列图片价时全部按 prompt 价计 (与拆分前等价). 超出 promptTokens 时按其封顶.
+     */
+    public Record record(ApiKey key, Vendor vendor, String bareModel,
+                         long promptTokens, long completionTokens, long imageTokens) {
         long p = Math.max(0L, promptTokens);
         long c = Math.max(0L, completionTokens);
+        long img = Math.min(Math.max(0L, imageTokens), p);
         String canonical = vendor == null ? String.valueOf(bareModel) : vendor.code() + "/" + bareModel;
-        GatewayProperties.Price price = priceOf(canonical, bareModel);
+        ResolvedPrice price = priceOf(vendor, bareModel);
         double cost = 0d;
         boolean unpriced = price == null;
+        long version = -1L;
         if (price != null) {
-            cost = p / 1_000_000d * price.getPromptPerMillion()
-                    + c / 1_000_000d * price.getCompletionPerMillion();
+            version = price.version();
+            long plainPrompt = p - img;
+            cost = (plainPrompt / 1_000_000d * price.effectivePromptPerMillion()
+                    + img / 1_000_000d * price.effectiveImagePerMillion()
+                    + c / 1_000_000d * price.effectiveCompletionPerMillion());
         }
-        Record rec = new Record(canonical, p, c, cost, unpriced);
+        Record rec = new Record(canonical, p, c, cost, unpriced, version);
         if (key == null || key.getId() == null) {
             return rec;
         }
@@ -235,8 +271,34 @@ public class UsageLedger {
         return b;
     }
 
-    /** 先查 "vendor/model" 精确价, 再查裸 model 价, 再查 vendor 默认价. */
-    private GatewayProperties.Price priceOf(String canonical, String bareModel) {
+    /**
+     * 该模型当前是否配了价 (受管价优先, 回落静态配置).
+     * 缺价拒绝开关 ({@code z.llm.reject-unpriced}) 的判定入口.
+     */
+    public boolean hasPrice(Vendor vendor, String bareModel) {
+        return priceOf(vendor, bareModel) != null;
+    }
+
+    /** 先查受管价 (DB), 未命中回落静态 pricing 配置. */
+    private ResolvedPrice priceOf(Vendor vendor, String bareModel) {
+        PriceResolver resolver = priceResolver;
+        if (resolver != null) {
+            ResolvedPrice managed = resolver.resolve(vendor, bareModel);
+            if (managed != null) {
+                return managed;
+            }
+        }
+        String canonical = vendor == null ? String.valueOf(bareModel) : vendor.code() + "/" + bareModel;
+        GatewayProperties.Price p = staticPriceOf(canonical, bareModel);
+        if (p == null) {
+            return null;
+        }
+        return new ResolvedPrice(p.getPromptPerMillion(), p.getCompletionPerMillion(),
+                p.getImageInputPerMillion(), p.getDiscount(), 0L);
+    }
+
+    /** 静态配置价的四段匹配链: 精确 "vendor/model" → 裸名 → vendor 默认 → 后缀. */
+    private GatewayProperties.Price staticPriceOf(String canonical, String bareModel) {
         Map<String, GatewayProperties.Price> pricing = properties.getPricing();
         if (pricing == null || pricing.isEmpty()) {
             return null;
@@ -258,9 +320,6 @@ public class UsageLedger {
                     return e.getValue();
                 }
             }
-        }
-        if (p == null && log.isDebugEnabled()) {
-            log.debug("no price configured for model {}", canonical);
         }
         return p;
     }

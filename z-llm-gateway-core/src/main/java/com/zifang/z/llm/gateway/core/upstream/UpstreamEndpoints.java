@@ -60,6 +60,11 @@ public final class UpstreamEndpoints {
         return vendor != Vendor.ANTHROPIC;
     }
 
+    /** 该 vendor 有没有 rerank 端点. 目前只有 DashScope 提供原生 text-rerank 接口. */
+    public static boolean supportsRerank(Vendor vendor) {
+        return vendor == Vendor.DASHSCOPE;
+    }
+
     public static String baseUrl(LlmCredential credential, Vendor vendor) {
         String configured = credential == null ? null : credential.getBaseUrl();
         String base = configured == null || configured.trim().isEmpty()
@@ -105,6 +110,16 @@ public final class UpstreamEndpoints {
             default:
                 return base + "/embeddings";
         }
+    }
+
+    /** rerank 端点, 按各家真实协议分形. */
+    public static String rerankUrl(LlmCredential credential, Vendor vendor) {
+        if (!supportsRerank(vendor)) {
+            throw GatewayException.invalidRequest(
+                    "vendor " + vendor.code() + " has no rerank endpoint");
+        }
+        // DashScope 原生 (非兼容模式) 的重排序端点.
+        return baseUrl(credential, vendor) + "/services/rerank/text-rerank/text-rerank";
     }
 
     /** 鉴权头 + 凭据上配置的透传头. */

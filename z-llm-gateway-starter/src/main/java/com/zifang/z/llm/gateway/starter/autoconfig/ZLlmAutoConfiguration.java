@@ -15,9 +15,18 @@ import com.zifang.z.llm.gateway.core.service.ChatGatewayService;
 import com.zifang.z.llm.gateway.core.service.EmbeddingService;
 import com.zifang.z.llm.gateway.core.service.MultimodalChatRelay;
 import com.zifang.z.llm.gateway.core.service.RateLimiter;
+import com.zifang.z.llm.gateway.core.service.RerankService;
 import com.zifang.z.llm.gateway.core.upstream.LlmHttpUpstream;
 import com.zifang.z.llm.gateway.core.upstream.UpstreamHttp;
+import com.zifang.z.llm.gateway.core.usage.CallRecordListener;
+import com.zifang.z.llm.gateway.core.usage.CallRecordSink;
+import com.zifang.z.llm.gateway.core.usage.CompositeCallRecordSink;
+import com.zifang.z.llm.gateway.core.usage.DailyTokenCounter;
+import com.zifang.z.llm.gateway.core.usage.PriceRegistry;
+import com.zifang.z.llm.gateway.core.usage.PriceResolver;
+import com.zifang.z.llm.gateway.core.usage.RingBufferCallRecordSink;
 import com.zifang.z.llm.gateway.core.usage.UsageLedger;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -70,8 +79,45 @@ public class ZLlmAutoConfiguration {
     }
 
     @Bean("zLlmRateLimiter")
-    public RateLimiter rateLimiter(GatewayProperties properties) {
-        return new RateLimiter(properties);
+    public RateLimiter rateLimiter(GatewayProperties properties, DailyTokenCounter dailyTokenCounter) {
+        RateLimiter limiter = new RateLimiter(properties);
+        // 日闸计数器可被宿主覆盖 (zLlmDailyTokenCounter 是 @ConditionalOnMissingBean);
+        // 未覆盖时用进程内实现, 单实例部署语义完整.
+        limiter.setDailyTokenCounter(dailyTokenCounter);
+        return limiter;
+    }
+
+    /**
+     * 每日 token 计数器 (默认进程内). 多实例部署时宿主提供共享存储实现
+     * (实现 {@code DailyTokenStore} 并覆盖本 bean) 即可换成分布式计数.
+     */
+    @Bean("zLlmDailyTokenCounter")
+    @ConditionalOnMissingBean(DailyTokenCounter.class)
+    public DailyTokenCounter dailyTokenCounter() {
+        return new DailyTokenCounter();
+    }
+
+    /** 调用明细的内存环形缓冲 — 控制面 {@code /z-llm/admin/records} 的数据源. */
+    @Bean("zLlmRingBufferCallRecordSink")
+    @ConditionalOnMissingBean(RingBufferCallRecordSink.class)
+    public RingBufferCallRecordSink ringBufferCallRecordSink(GatewayProperties properties) {
+        int size = properties.getCallRecordBufferSize() == null
+                ? 1000 : Math.max(1, properties.getCallRecordBufferSize());
+        return new RingBufferCallRecordSink(size);
+    }
+
+    /**
+     * 服务层面向的调用明细出口: 环形缓冲 + 所有旁路 listener (落库/上报等).
+     *
+     * <p>listener 来自任意模块 (如 z-llm-config 的 DB 落库实现), 通过 ObjectProvider
+     * 收集 — 不依赖装配顺序, 配置模块装没装都不影响缓冲本体.
+     */
+    @Bean("zLlmCallRecordSink")
+    @ConditionalOnMissingBean(CallRecordSink.class)
+    public CallRecordSink callRecordSink(RingBufferCallRecordSink ring,
+                                         ObjectProvider<CallRecordListener> listeners) {
+        return new CompositeCallRecordSink(ring,
+                listeners.orderedStream().collect(java.util.stream.Collectors.toList()));
     }
 
     @Bean("zLlmModelRouter")
@@ -92,9 +138,21 @@ public class ZLlmAutoConfiguration {
         return new ProviderInvoker(properties, registry, credentialStore);
     }
 
+    @Bean("zLlmPriceRegistry")
+    @ConditionalOnMissingBean(PriceRegistry.class)
+    public PriceRegistry priceRegistry() {
+        return new PriceRegistry();
+    }
+
     @Bean("zLlmUsageLedger")
-    public UsageLedger usageLedger(GatewayProperties properties) {
-        return new UsageLedger(properties);
+    public UsageLedger usageLedger(GatewayProperties properties,
+                                   ObjectProvider<PriceResolver> priceResolver) {
+        UsageLedger ledger = new UsageLedger(properties);
+        PriceResolver resolver = priceResolver.getIfAvailable();
+        if (resolver != null) {
+            ledger.setPriceResolver(resolver);
+        }
+        return ledger;
     }
 
     @Bean("zLlmAccessControl")
@@ -112,12 +170,16 @@ public class ZLlmAutoConfiguration {
 
     /** 带图片的请求绕过 kernel provider 直连上游 (provider 传不了多模态). */
     @Bean("zLlmMultimodalChatRelay")
-    public MultimodalChatRelay multimodalChatRelay(LlmCredentialStore credentialStore,
+    public MultimodalChatRelay multimodalChatRelay(GatewayProperties properties,
+                                                    LlmCredentialStore credentialStore,
                                                     ProviderInvoker invoker,
                                                     UsageLedger usageLedger,
                                                     RateLimiter rateLimiter,
                                                     UpstreamHttp upstreamHttp) {
-        return new MultimodalChatRelay(credentialStore, invoker, usageLedger, rateLimiter, upstreamHttp);
+        MultimodalChatRelay relay = new MultimodalChatRelay(credentialStore, invoker, usageLedger,
+                rateLimiter, upstreamHttp);
+        relay.setProperties(properties);
+        return relay;
     }
 
     @Bean("zLlmEmbeddingService")
@@ -128,9 +190,28 @@ public class ZLlmAutoConfiguration {
                                              UsageLedger usageLedger,
                                              RateLimiter rateLimiter,
                                              AccessControl accessControl,
-                                             UpstreamHttp upstreamHttp) {
-        return new EmbeddingService(properties, credentialStore, router, invoker,
+                                             UpstreamHttp upstreamHttp,
+                                             CallRecordSink callRecordSink) {
+        EmbeddingService service = new EmbeddingService(properties, credentialStore, router, invoker,
                 usageLedger, rateLimiter, accessControl, upstreamHttp);
+        service.setCallRecordSink(callRecordSink);
+        return service;
+    }
+
+    @Bean("zLlmRerankService")
+    public RerankService rerankService(GatewayProperties properties,
+                                       LlmCredentialStore credentialStore,
+                                       ModelRouter router,
+                                       ProviderInvoker invoker,
+                                       UsageLedger usageLedger,
+                                       RateLimiter rateLimiter,
+                                       AccessControl accessControl,
+                                       UpstreamHttp upstreamHttp,
+                                       CallRecordSink callRecordSink) {
+        RerankService service = new RerankService(properties, credentialStore, router, invoker,
+                usageLedger, rateLimiter, accessControl, upstreamHttp);
+        service.setCallRecordSink(callRecordSink);
+        return service;
     }
 
     @Bean("zLlmChatGatewayService")
@@ -142,10 +223,12 @@ public class ZLlmAutoConfiguration {
                                                  RateLimiter rateLimiter,
                                                  AccessControl accessControl,
                                                  GatewayProperties properties,
-                                                 MultimodalChatRelay relay) {
+                                                 MultimodalChatRelay relay,
+                                                 CallRecordSink callRecordSink) {
         ChatGatewayService service = new ChatGatewayService(registry, credentialStore, router, invoker,
                 usageLedger, rateLimiter, accessControl, properties);
         service.setRelay(relay);
+        service.setCallRecordSink(callRecordSink);
         return service;
     }
 

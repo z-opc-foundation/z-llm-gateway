@@ -100,6 +100,20 @@ public class GatewayProperties {
     private String currency = "USD";
 
     /**
+     * 是否拒绝没有配价的模型调用.
+     * <p>默认 false (未配价按 0 成本计并计入 unpricedRequests); 打开后计费口径才是硬约束:
+     * 没价的模型直接 403, 防止"免费白嫖一台没标价的贵模型".
+     */
+    private boolean rejectUnpriced = false;
+
+    /**
+     * 每张图片输入的 token 估算值 (用于图片输入价计费).
+     * <p>上游 usage 的 prompt_tokens 已含图片 token 且不单列, 网关只能按张数估算;
+     * 0 (默认) = 不做图片拆分计费, 图片 token 随 prompt 价走.
+     */
+    private long imageTokenEstimatePerImage = 0L;
+
+    /**
      * 带图片 part 的请求是否走"网关直连上游 OpenAI 兼容端点".
      * <p>kernel 的 provider 只把 {@code Msg.content} 当纯文本下发, 经它转发的图片会被静默丢掉;
      * 打开后网关对 openai / deepseek / qwen 三家绕过 provider 直连, 图片才真能到模型。
@@ -130,6 +144,25 @@ public class GatewayProperties {
      * 因此 embeddings 路由需要这个显式归属; 未配置时若只配了一个 OpenAI 兼容 vendor 则自动选中它。
      */
     private String embeddingVendor;
+
+    /**
+     * 裸 rerank 模型名 (如 "gte-rerank") 归属的 vendor.
+     * <p>与 {@link #embeddingVendor} 同理: rerank 模型不在 provider 声明的对话模型清单里;
+     * 目前只有 dashscope 提供 rerank 端点, 未配置时若只配了一个可 rerank 的 vendor 则自动归它。
+     */
+    private String rerankVendor;
+
+    /** 单次 /v1/rerank 最多允许几条文档; 0 (默认) = 不限, 由部署方按上游约束设置. */
+    private int maxRerankBatch = 0;
+
+    /**
+     * 调用明细内存环形缓冲的容量 (条数).
+     *
+     * <p>每条调用在缓冲里保留一份事实记录 (模型/凭据/耗时/TTFT/token/成本/结果),
+     * 供控制面 {@code GET /z-llm/admin/records} 查询. 攒满丢最旧; 落库等旁路实现不受
+     * 本容量限制. 调大按内存预算: 每条约 400 字节堆.
+     */
+    private Integer callRecordBufferSize = 1000;
 
     public static class Retry {
         /** 是否启用跨凭据 failover. */
@@ -201,6 +234,10 @@ public class GatewayProperties {
     public static class Price {
         private double promptPerMillion;
         private double completionPerMillion;
+        /** 图片输入价 (每百万 token); null = 按 prompt 价计. */
+        private Double imageInputPerMillion;
+        /** 售价折扣 (0-1], 标价 × 折扣 = 实收; null = 无折扣. */
+        private Double discount;
 
         public Price() {
         }
@@ -224,6 +261,22 @@ public class GatewayProperties {
 
         public void setCompletionPerMillion(double completionPerMillion) {
             this.completionPerMillion = completionPerMillion;
+        }
+
+        public Double getImageInputPerMillion() {
+            return imageInputPerMillion;
+        }
+
+        public void setImageInputPerMillion(Double imageInputPerMillion) {
+            this.imageInputPerMillion = imageInputPerMillion;
+        }
+
+        public Double getDiscount() {
+            return discount;
+        }
+
+        public void setDiscount(Double discount) {
+            this.discount = discount;
         }
     }
 
@@ -355,6 +408,22 @@ public class GatewayProperties {
         this.currency = currency;
     }
 
+    public boolean isRejectUnpriced() {
+        return rejectUnpriced;
+    }
+
+    public void setRejectUnpriced(boolean rejectUnpriced) {
+        this.rejectUnpriced = rejectUnpriced;
+    }
+
+    public long getImageTokenEstimatePerImage() {
+        return imageTokenEstimatePerImage;
+    }
+
+    public void setImageTokenEstimatePerImage(long imageTokenEstimatePerImage) {
+        this.imageTokenEstimatePerImage = imageTokenEstimatePerImage;
+    }
+
     public boolean isRelayMultimodal() {
         return relayMultimodal;
     }
@@ -409,5 +478,29 @@ public class GatewayProperties {
 
     public void setEmbeddingVendor(String embeddingVendor) {
         this.embeddingVendor = embeddingVendor;
+    }
+
+    public String getRerankVendor() {
+        return rerankVendor;
+    }
+
+    public void setRerankVendor(String rerankVendor) {
+        this.rerankVendor = rerankVendor;
+    }
+
+    public int getMaxRerankBatch() {
+        return maxRerankBatch;
+    }
+
+    public void setMaxRerankBatch(int maxRerankBatch) {
+        this.maxRerankBatch = maxRerankBatch;
+    }
+
+    public Integer getCallRecordBufferSize() {
+        return callRecordBufferSize;
+    }
+
+    public void setCallRecordBufferSize(Integer callRecordBufferSize) {
+        this.callRecordBufferSize = callRecordBufferSize;
     }
 }

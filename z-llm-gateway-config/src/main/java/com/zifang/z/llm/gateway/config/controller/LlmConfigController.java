@@ -7,6 +7,7 @@ import com.zifang.z.llm.gateway.config.dto.LlmModelDto;
 import com.zifang.z.llm.gateway.config.dto.LlmProviderDto;
 import com.zifang.z.llm.gateway.config.dto.ToolTemplateDto;
 import com.zifang.z.llm.gateway.config.service.LlmConfigService;
+import com.zifang.z.llm.gateway.config.service.LlmPriceService;
 import com.zifang.z.meta.api.annotation.BizApi;
 import com.zifang.z.meta.api.annotation.BizField;
 import com.zifang.z.meta.api.annotation.BizParam;
@@ -52,6 +53,9 @@ public class LlmConfigController {
 
     @Resource
     private LlmConfigAccess llmConfigAccess;
+
+    @Resource
+    private LlmPriceService priceService;
 
     // ==================== Provider ====================
 
@@ -195,6 +199,39 @@ public class LlmConfigController {
         llmConfigAccess.assertWriteOperator();
         llmConfigService.deleteToolTemplate(id);
         return Result.success();
+    }
+
+    // ==================== Price (版本化标价) ====================
+
+    @Operation(summary = "查询当前生效价清单")
+    @GetMapping("/price/list")
+    @BizApi(summary = "listPrices", description = "", tags = { "z-llm-gateway" })
+    public Result<List<com.zifang.z.llm.gateway.config.entity.LlmGatewayPrice>> listPrices() {
+        return Result.success(priceService.listCurrent());
+    }
+
+    @Operation(summary = "查询某模型的调价记录 (新版本在前)")
+    @GetMapping("/price/history")
+    @BizApi(summary = "priceHistory", description = "", tags = { "z-llm-gateway" })
+    public Result<List<com.zifang.z.llm.gateway.config.entity.LlmGatewayPrice>> priceHistory(
+            @RequestParam @BizParam(name = "modelKey", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String modelKey) {
+        return Result.success(priceService.history(modelKey));
+    }
+
+    @Operation(summary = "调价: 生成新标价版本并立即推网关运行时")
+    @PostMapping("/price/change")
+    @BizApi(summary = "changePrice", description = "", tags = { "z-llm-gateway" })
+    public Result<Object> changePrice(@RequestBody @BizParam(name = "dto", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.BODY) com.zifang.z.llm.gateway.config.dto.LlmPriceChangeDto dto) {
+        llmConfigAccess.assertWriteOperator();
+        return Result.success(priceService.changePrice(dto.getModelKey(), dto.getPromptPerMillion(),
+                dto.getCompletionPerMillion(), dto.getImageInputPerMillion(), dto.getDiscount(), dto.getRemark()));
+    }
+
+    @Operation(summary = "把 DB 生效价全量重推网关运行时 (多实例其它节点重载用)")
+    @PostMapping("/price/sync")
+    @BizApi(summary = "syncPrices", description = "", tags = { "z-llm-gateway" })
+    public Result<Object> syncPrices() {
+        return Result.success(priceService.pushCurrentToRuntime());
     }
 }
 

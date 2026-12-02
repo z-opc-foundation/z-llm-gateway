@@ -64,6 +64,14 @@ public class ApiKey {
      */
     private Double quota;
 
+    /**
+     * 每日 token 总量上限 (按自然日重置, 时区固定 {@code Asia/Shanghai}; null 或 <=0 表示不限).
+     *
+     * <p>与 RPM/TPM 的区别: TPM 管瞬时毛刺, 本字段管"这个 key 今天总共能用多少".
+     * 记账按上游返回的真实 usage 累计, 跨天由日键自然翻转, 不依赖定时任务.
+     */
+    private Long dailyTokenLimit;
+
     /** 创建时间 (epoch millis). */
     private Long createdAt;
 
@@ -161,6 +169,14 @@ public class ApiKey {
 
     public void setRequestsPerMinute(Integer requestsPerMinute) {
         this.requestsPerMinute = requestsPerMinute;
+    }
+
+    public Long getDailyTokenLimit() {
+        return dailyTokenLimit;
+    }
+
+    public void setDailyTokenLimit(Long dailyTokenLimit) {
+        this.dailyTokenLimit = dailyTokenLimit;
     }
 
     public Double getQuota() {

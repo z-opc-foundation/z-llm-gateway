@@ -31,9 +31,17 @@ public class LlmManagedRuntime {
      *
      * <p>先合并进凭据池 (按 alias 覆盖静态配置), 再 rebuild 注册表, 使新凭据
      * 立即生成对应的 provider 实例供路由使用.
+     *
+     * <p>防呆语义见 {@link LlmCredentialStore#applyManaged}: 被闸拒绝时返回 false 且
+     * <b>不 rebuild</b> —— 保持注册表与凭据池的旧快照一致, 不做一半.
+     *
+     * @return 是否已应用; false = 被"从有变全空"防呆闸拒绝
      */
-    public void applyManaged(List<LlmCredential> managed) {
-        credentialStore.applyManaged(managed);
+    public boolean applyManaged(List<LlmCredential> managed) {
+        if (!credentialStore.applyManaged(managed)) {
+            return false;
+        }
         providerRegistry.rebuild();
+        return true;
     }
 }

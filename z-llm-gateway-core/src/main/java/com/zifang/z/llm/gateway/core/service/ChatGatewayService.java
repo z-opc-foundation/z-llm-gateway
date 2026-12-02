@@ -26,6 +26,8 @@ import com.zifang.z.llm.gateway.core.registry.LlmProviderRegistry;
 import com.zifang.z.llm.gateway.core.resilience.ProviderInvoker;
 import com.zifang.z.llm.gateway.core.router.ModelRouter;
 import com.zifang.z.llm.gateway.core.upstream.UpstreamEndpoints;
+import com.zifang.z.llm.gateway.core.usage.CallRecord;
+import com.zifang.z.llm.gateway.core.usage.CallRecordSink;
 import com.zifang.z.llm.gateway.core.usage.UsageLedger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +73,16 @@ public class ChatGatewayService {
 
     /** 可选协作者: 带图片的请求改由它直连上游 (kernel provider 传不了多模态). */
     private MultimodalChatRelay relay;
+
+    /**
+     * 可选协作者: 调用明细出口. 未注入时完全不记账明细 (台账 UsageLedger 不受影响).
+     * setter 注入而非构造参数, 是为了不破坏既有直接 new 的调用方与测试.
+     */
+    private CallRecordSink callRecordSink;
+
+    public void setCallRecordSink(CallRecordSink callRecordSink) {
+        this.callRecordSink = callRecordSink;
+    }
 
     public ChatGatewayService(LlmProviderRegistry providerRegistry,
                               LlmCredentialStore credentialStore,
@@ -171,26 +183,56 @@ public class ChatGatewayService {
 
     /** 同步 chat. */
     public ChatOutcome chat(UnifiedRequest request, ApiKey key) {
-        ModelRouter.Resolved resolved = prepare(request, key);
-        if (useRelay(request, resolved)) {
-            MultimodalChatRelay.RelayResult r = relay.chat(request, resolved, key);
-            return new ChatOutcome(r.response(), r.usage(), resolved.vendor(), r.credential());
+        long startNs = System.nanoTime();
+        long startedAtMs = System.currentTimeMillis();
+        String requestId = java.util.UUID.randomUUID().toString();
+        // prepare() 会把 request.model 改写成规范名, 原始请求值必须先抄走 (明细要如实记录调用方写的是什么).
+        String requestedModel = request == null ? null : request.getModel();
+        // 失败明细也要如实记录"最后试到哪个凭据/第几次": 声明在 try 之外, catch 才拿得到.
+        final ProviderInvoker.Handle[] served = new ProviderInvoker.Handle[1];
+        final java.util.concurrent.atomic.AtomicInteger attempts =
+                new java.util.concurrent.atomic.AtomicInteger(-1);
+        try {
+            ModelRouter.Resolved resolved = prepare(request, key);
+            if (useRelay(request, resolved)) {
+                MultimodalChatRelay.RelayResult r = relay.chat(request, resolved, key);
+                recordCall(baseRecord(requestId, startedAtMs, key, requestedModel, resolved)
+                        .setDurationMs(elapsedMs(startNs))
+                        .setProtocol(CallRecord.PROTOCOL_MULTIMODAL)
+                        .setCredentialAlias(r.credential())
+                        .setUsage(r.usage())
+                        .setStatus(CallRecord.STATUS_SUCCESS)
+                        .setAttempts(r.attempts()));
+                return new ChatOutcome(r.response(), r.usage(), resolved.vendor(), r.credential());
+            }
+            ChatCompletionsRequest kernelReq = toKernelRequest(request, resolved, false);
+
+            final Vendor vendor = resolved.vendor();
+            ChatCompletionsResponse kernelResp = invoker.execute(vendor,
+                    resolved.credentialAlias(),
+                    invoker.attemptsFor(vendor),
+                    h -> {
+                        served[0] = h;
+                        return h.provider().chat(kernelReq);
+                    },
+                    attempts::set);
+
+            UnifiedResponse out = fromKernelResponse(kernelResp, resolved);
+            UsageLedger.Record rec = settle(key, vendor, resolved.bareModel(), out.getUsage());
+            String alias = served[0] == null ? null : served[0].alias();
+            recordCall(baseRecord(requestId, startedAtMs, key, requestedModel, resolved)
+                    .setDurationMs(elapsedMs(startNs))
+                    .setProtocol(CallRecord.PROTOCOL_CHAT)
+                    .setCredentialAlias(alias)
+                    .setUsage(rec)
+                    .setStatus(CallRecord.STATUS_SUCCESS)
+                    .setAttempts(attempts.get()));
+            return new ChatOutcome(out, rec, vendor, alias);
+        } catch (Throwable t) {
+            recordFailure(requestId, startedAtMs, startNs, key, requestedModel, t, false,
+                    served[0], attempts.get());
+            throw t;
         }
-        ChatCompletionsRequest kernelReq = toKernelRequest(request, resolved, false);
-
-        final Vendor vendor = resolved.vendor();
-        ProviderInvoker.Handle[] served = new ProviderInvoker.Handle[1];
-        ChatCompletionsResponse kernelResp = invoker.execute(vendor,
-                resolved.credentialAlias(),
-                invoker.attemptsFor(vendor),
-                h -> {
-                    served[0] = h;
-                    return h.provider().chat(kernelReq);
-                });
-
-        UnifiedResponse out = fromKernelResponse(kernelResp, resolved);
-        UsageLedger.Record rec = settle(key, vendor, resolved.bareModel(), out.getUsage());
-        return new ChatOutcome(out, rec, vendor, served[0] == null ? null : served[0].alias());
     }
 
     /**
@@ -248,146 +290,186 @@ public class ChatGatewayService {
                                     Consumer<UnifiedStreamChunk> onChunk,
                                     Consumer<Throwable> onError,
                                     Runnable onComplete) {
-        ModelRouter.Resolved resolved = prepare(request, key);
-        final Vendor vendor = resolved.vendor();
-        if (useRelay(request, resolved)) {
-            MultimodalChatRelay.RelayResult r = relay.streamChat(
-                    request, resolved, key, onChunk, onError, onComplete);
-            return new StreamOutcome(r.usage(), vendor, r.credential(), r.chunks());
-        }
-        ChatCompletionsRequest kernelReq = toKernelRequest(request, resolved, true);
-
-        final AtomicBoolean finished = new AtomicBoolean(false);
-        final AtomicBoolean emitted = new AtomicBoolean(false);
-        /** 上游是否已给 finish_reason (只作信号, 不作收尾判据 —— 计量块还在后面). */
-        final AtomicBoolean sawFinishReason = new AtomicBoolean(false);
-        final long[] usage = new long[3]; // prompt, completion, seen(flag)
-        final String[] modelName = new String[1];
-        final int[] chunkCount = new int[1];
-
-        Runnable finish = () -> {
-            if (finished.compareAndSet(false, true)) {
-                if (onComplete != null) {
-                    onComplete.run();
-                }
+        long startNs = System.nanoTime();
+        long startedAtMs = System.currentTimeMillis();
+        String requestId = java.util.UUID.randomUUID().toString();
+        String requestedModel = request == null ? null : request.getModel();
+        // 首块到达时间 (TTFT) 在两条路径上都能观测: 包装的是流经本服务的 onChunk.
+        final long[] firstChunkNs = new long[1];
+        final Consumer<UnifiedStreamChunk> timedOnChunk = onChunk == null ? null : chunk -> {
+            if (firstChunkNs[0] == 0L) {
+                firstChunkNs[0] = System.nanoTime();
             }
+            onChunk.accept(chunk);
         };
+        // 失败明细也要如实记录"最后试到哪个凭据/第几次": 声明在 try 之外, catch 才拿得到.
+        final ProviderInvoker.Handle[] served = new ProviderInvoker.Handle[1];
+        final java.util.concurrent.atomic.AtomicInteger attempts =
+                new java.util.concurrent.atomic.AtomicInteger(-1);
+        try {
+            ModelRouter.Resolved resolved = prepare(request, key);
+            final Vendor vendor = resolved.vendor();
+            if (useRelay(request, resolved)) {
+                MultimodalChatRelay.RelayResult r = relay.streamChat(
+                        request, resolved, key, timedOnChunk, onError, onComplete);
+                recordCall(baseRecord(requestId, startedAtMs, key, requestedModel, resolved)
+                        .setDurationMs(elapsedMs(startNs))
+                        .setProtocol(CallRecord.PROTOCOL_STREAM)
+                        .setStream(true)
+                        .setCredentialAlias(r.credential())
+                        .setUsage(r.usage())
+                        .setStatus(CallRecord.STATUS_SUCCESS)
+                        .setAttempts(r.attempts())
+                        .setTtftMs(millisSince(startNs, firstChunkNs[0])));
+                return new StreamOutcome(r.usage(), vendor, r.credential(), r.chunks());
+            }
+            ChatCompletionsRequest kernelReq = toKernelRequest(request, resolved, true);
 
-        List<ProviderInvoker.Handle> pool = invoker.candidatesForFailover(vendor, resolved.credentialAlias());
-        if (pool.isEmpty()) {
-            throw GatewayException.internal("No active credential for vendor " + vendor, null);
-        }
-        final int cap = Math.min(invoker.attemptsFor(vendor), pool.size());
-        ProviderInvoker.Handle served = null;
-        Throwable lastError = null;
-        for (int i = 0; i < cap; i++) {
-            ProviderInvoker.Handle h = pool.get(i);
-            served = h;
-            emitted.set(false);
-            final Throwable[] asyncError = new Throwable[1];
-            final java.util.concurrent.CountDownLatch attemptDone = new java.util.concurrent.CountDownLatch(1);
-            try {
-                // 必须用带 onComplete 的四参重载: SSE provider 是异步的, 方法返回时
-                // 一个 chunk 都还没来。按"方法返回=流结束"处理会立刻判成功、零 chunk
-                // 记账并给客户端补 [DONE], 上层永远等不到内容。
-                h.provider().streamChat(kernelReq,
-                        chunk -> {
-                            if (chunk == null) {
-                                return;
-                            }
-                            TokenUsage tu = chunk.getUsage();
-                            if (tu != null) {
-                                usage[0] = tu.getPromptTokens();
-                                usage[1] = tu.getCompletionTokens();
-                                usage[2] = 1L;
-                            }
-                            if (chunk.getModel() != null) {
-                                modelName[0] = chunk.getModel();
-                            }
-                            chunkCount[0]++;
-                            emitted.set(true);
-                            onChunk.accept(fromKernelChunk(chunk, resolved));
-                            String fr = chunkFinishReason(chunk);
-                            if (fr != null) {
-                                // 上游给 finish_reason 之后**还会再发一个 usage 计量块**
-                                // (OpenAI 协议: 请求带 stream_options.include_usage 时,
-                                //  末片 choices 为空、只带 usage)。
-                                // 此前在这里直接 finish() ⇒ [DONE] 写在计量块**前面** ⇒
-                                // 客户端按 SSE 协议读到 [DONE] 就收流 ⇒ 永远拿不到 usage ⇒
-                                // 流式用量对外恒为 0。
-                                // ⇒ 这里只记信号; 收尾交给「上游流真正结束」(provider onComplete),
-                                //   上游不给结束信号时由 grace 窗口兜底。
-                                sawFinishReason.set(true);
-                            }
-                        },
-                        // 上游的失败是通过 onError 回调报出来的 (provider 不抛异常),
-                        // 因此这里只暂存, 由外层循环决定"换凭据重试"还是"向客户端报错".
-                        err -> {
-                            asyncError[0] = err;
-                            attemptDone.countDown();
-                        },
-                        attemptDone::countDown);
-                // 等流真的结束(上游关闭 / 出错), 不能凭 provider 方法返回就判成功。
-                // 上游已给 finish_reason 时只给一小段 grace: 计量块通常紧跟其后到达;
-                // 上游真的不给结束信号 ⇒ grace 用尽后兜底收尾(否则客户端要干等到读超时)。
-                awaitStreamEnd(attemptDone, sawFinishReason);
-            } catch (Throwable t) {
-                asyncError[0] = t;
+            final AtomicBoolean finished = new AtomicBoolean(false);
+            final AtomicBoolean emitted = new AtomicBoolean(false);
+            /** 上游是否已给 finish_reason (只作信号, 不作收尾判据 —— 计量块还在后面). */
+            final AtomicBoolean sawFinishReason = new AtomicBoolean(false);
+            final long[] usage = new long[3]; // prompt, completion, seen(flag)
+            final String[] modelName = new String[1];
+            final int[] chunkCount = new int[1];
+
+            Runnable finish = () -> {
+                if (finished.compareAndSet(false, true)) {
+                    if (onComplete != null) {
+                        onComplete.run();
+                    }
+                }
+            };
+
+            List<ProviderInvoker.Handle> pool = invoker.candidatesForFailover(vendor, resolved.credentialAlias());
+            if (pool.isEmpty()) {
+                throw GatewayException.internal("No active credential for vendor " + vendor, null);
+            }
+            final int cap = Math.min(invoker.attemptsFor(vendor), pool.size());
+            Throwable lastError = null;
+            for (int i = 0; i < cap; i++) {
+                ProviderInvoker.Handle h = pool.get(i);
+                served[0] = h;
+                attempts.set(i + 1);
+                emitted.set(false);
+                final Throwable[] asyncError = new Throwable[1];
+                final java.util.concurrent.CountDownLatch attemptDone = new java.util.concurrent.CountDownLatch(1);
+                try {
+                    // 必须用带 onComplete 的四参重载: SSE provider 是异步的, 方法返回时
+                    // 一个 chunk 都还没来。按"方法返回=流结束"处理会立刻判成功、零 chunk
+                    // 记账并给客户端补 [DONE], 上层永远等不到内容。
+                    h.provider().streamChat(kernelReq,
+                            chunk -> {
+                                if (chunk == null) {
+                                    return;
+                                }
+                                TokenUsage tu = chunk.getUsage();
+                                if (tu != null) {
+                                    usage[0] = tu.getPromptTokens();
+                                    usage[1] = tu.getCompletionTokens();
+                                    usage[2] = 1L;
+                                }
+                                if (chunk.getModel() != null) {
+                                    modelName[0] = chunk.getModel();
+                                }
+                                chunkCount[0]++;
+                                emitted.set(true);
+                                timedOnChunk.accept(fromKernelChunk(chunk, resolved));
+                                String fr = chunkFinishReason(chunk);
+                                if (fr != null) {
+                                    // 上游给 finish_reason 之后**还会再发一个 usage 计量块**
+                                    // (OpenAI 协议: 请求带 stream_options.include_usage 时,
+                                    //  末片 choices 为空、只带 usage)。
+                                    // 此前在这里直接 finish() ⇒ [DONE] 写在计量块**前面** ⇒
+                                    // 客户端按 SSE 协议读到 [DONE] 就收流 ⇒ 永远拿不到 usage ⇒
+                                    // 流式用量对外恒为 0。
+                                    // ⇒ 这里只记信号; 收尾交给「上游流真正结束」(provider onComplete),
+                                    //   上游不给结束信号时由 grace 窗口兜底。
+                                    sawFinishReason.set(true);
+                                }
+                            },
+                            // 上游的失败是通过 onError 回调报出来的 (provider 不抛异常),
+                            // 因此这里只暂存, 由外层循环决定"换凭据重试"还是"向客户端报错".
+                            err -> {
+                                asyncError[0] = err;
+                                attemptDone.countDown();
+                            },
+                            attemptDone::countDown);
+                    // 等流真的结束(上游关闭 / 出错), 不能凭 provider 方法返回就判成功。
+                    // 上游已给 finish_reason 时只给一小段 grace: 计量块通常紧跟其后到达;
+                    // 上游真的不给结束信号 ⇒ grace 用尽后兜底收尾(否则客户端要干等到读超时)。
+                    awaitStreamEnd(attemptDone, sawFinishReason);
+                } catch (Throwable t) {
+                    asyncError[0] = t;
+                }
+
+                if (asyncError[0] == null) {
+                    lastError = null;
+                    invoker.reportSuccess(h);
+                    // 这里不能 finish.run(): 零 chunk 的坏流还没被判定, 先报完成会把
+                    // 后续的报错吞掉 (onError 依赖 finished 从 false 翻到 true)。
+                    break;
+                }
+                lastError = asyncError[0];
+                if (emitted.get() || !ProviderInvoker.retryable(asyncError[0])) {
+                    // 已经向客户端吐过内容再换凭据, 会让回复变成两段互相矛盾的内容,
+                    // 所以这种失败只能就地报错收尾.
+                    invoker.reportFailure(h, asyncError[0]);
+                    usageLedger.recordFailure(key);
+                    notifyErrorOnce(onError, finished, asyncError[0]);
+                    throw GatewayException.upstreamFailed(
+                            "stream failed: " + asyncError[0].getMessage(), asyncError[0]);
+                }
+                log.warn("stream attempt on {} failed before first chunk, failing over: {}",
+                        h.key(), asyncError[0].getMessage());
             }
 
-            if (asyncError[0] == null) {
-                lastError = null;
-                invoker.reportSuccess(h);
-                // 这里不能 finish.run(): 零 chunk 的坏流还没被判定, 先报完成会把
-                // 后续的报错吞掉 (onError 依赖 finished 从 false 翻到 true)。
-                break;
-            }
-            lastError = asyncError[0];
-            if (emitted.get() || !ProviderInvoker.retryable(asyncError[0])) {
-                // 已经向客户端吐过内容再换凭据, 会让回复变成两段互相矛盾的内容,
-                // 所以这种失败只能就地报错收尾.
-                invoker.reportFailure(h, asyncError[0]);
+            // 整池凭据都在首 chunk 之前失败: 绝不能当成"成功但 0 chunk"返回,
+            // 否则客户端拿到一个空流而无人报错.
+            if (lastError != null) {
                 usageLedger.recordFailure(key);
-                notifyErrorOnce(onError, finished, asyncError[0]);
+                notifyErrorOnce(onError, finished, lastError);
                 throw GatewayException.upstreamFailed(
-                        "stream failed: " + asyncError[0].getMessage(), asyncError[0]);
+                        "stream failed after all credentials: " + lastError.getMessage(), lastError);
             }
-            log.warn("stream attempt on {} failed before first chunk, failing over: {}",
-                    h.key(), asyncError[0].getMessage());
-        }
 
-        // 整池凭据都在首 chunk 之前失败: 绝不能当成"成功但 0 chunk"返回,
-        // 否则客户端拿到一个空流而无人报错.
-        if (lastError != null) {
-            usageLedger.recordFailure(key);
-            notifyErrorOnce(onError, finished, lastError);
-            throw GatewayException.upstreamFailed(
-                    "stream failed after all credentials: " + lastError.getMessage(), lastError);
-        }
+            // 流"正常结束但一个 chunk 都没有"同样是坏流: 上游没给内容, 客户端只会拿到
+            // 一个空 SSE。这种情况必须报错, 不能安静地当成功 (否则 Agent 就地聊天永远
+            // 只显示 [DONE], 没有任何人知道内容被丢在中间)。
+            if (chunkCount[0] == 0) {
+                usageLedger.recordFailure(key);
+                GatewayException zero = GatewayException.upstreamFailed(
+                        "upstream stream produced no chunk", null);
+                notifyErrorOnce(onError, finished, zero);
+                throw zero;
+            }
 
-        // 流"正常结束但一个 chunk 都没有"同样是坏流: 上游没给内容, 客户端只会拿到
-        // 一个空 SSE。这种情况必须报错, 不能安静地当成功 (否则 Agent 就地聊天永远
-        // 只显示 [DONE], 没有任何人知道内容被丢在中间)。
-        if (chunkCount[0] == 0) {
-            usageLedger.recordFailure(key);
-            GatewayException zero = GatewayException.upstreamFailed(
-                    "upstream stream produced no chunk", null);
-            notifyErrorOnce(onError, finished, zero);
-            throw zero;
-        }
+            finish.run();
 
-        finish.run();
-
-        UsageInfo seen = usage[2] == 1L
-                ? new UsageInfo((int) Math.min(Integer.MAX_VALUE, usage[0]),
-                        (int) Math.min(Integer.MAX_VALUE, usage[1]),
-                        (int) Math.min(Integer.MAX_VALUE, usage[0] + usage[1]))
-                : null;
-        UsageLedger.Record rec = settle(key, vendor, resolved.bareModel(), seen);
-        if (modelName[0] != null && log.isTraceEnabled()) {
-            log.trace("stream served model {} chunks {}", modelName[0], chunkCount[0]);
+            UsageInfo seen = usage[2] == 1L
+                    ? new UsageInfo((int) Math.min(Integer.MAX_VALUE, usage[0]),
+                            (int) Math.min(Integer.MAX_VALUE, usage[1]),
+                            (int) Math.min(Integer.MAX_VALUE, usage[0] + usage[1]))
+                    : null;
+            UsageLedger.Record rec = settle(key, vendor, resolved.bareModel(), seen);
+            recordCall(baseRecord(requestId, startedAtMs, key, requestedModel, resolved)
+                    .setDurationMs(elapsedMs(startNs))
+                    .setProtocol(CallRecord.PROTOCOL_STREAM)
+                    .setStream(true)
+                    .setCredentialAlias(served[0] == null ? null : served[0].alias())
+                    .setUsage(rec)
+                    .setStatus(CallRecord.STATUS_SUCCESS)
+                    .setAttempts(attempts.get())
+                    .setTtftMs(millisSince(startNs, firstChunkNs[0])));
+            if (modelName[0] != null && log.isTraceEnabled()) {
+                log.trace("stream served model {} chunks {}", modelName[0], chunkCount[0]);
+            }
+            return new StreamOutcome(rec, vendor, served[0] == null ? null : served[0].alias(), chunkCount[0]);
+        } catch (Throwable t) {
+            recordFailure(requestId, startedAtMs, startNs, key, requestedModel, t, true,
+                    served[0], attempts.get());
+            throw t;
         }
-        return new StreamOutcome(rec, vendor, served == null ? null : served.alias(), chunkCount[0]);
     }
 
     private static String chunkFinishReason(ChatCompletionsResponse chunk) {
@@ -458,6 +540,11 @@ public class ChatGatewayService {
         if (accessControl != null) {
             accessControl.authorize(key, resolved, request.getMaxTokens());
         }
+        if (properties != null && properties.isRejectUnpriced()
+                && usageLedger != null
+                && !usageLedger.hasPrice(resolved.vendor(), resolved.bareModel())) {
+            throw GatewayException.priceNotConfigured(request.getModel());
+        }
         // 路由结果回写, 后续 kernel 转换按裸 model 下发.
         request.setModel(resolved.canonical());
         return resolved;
@@ -473,6 +560,72 @@ public class ChatGatewayService {
             rateLimiter.recordTokenUsage(key, prompt + completion);
         }
         return rec;
+    }
+
+    // ---- 调用明细 ----
+
+    /** 未注入 sink 时是 no-op; sink 自身抛错也不打断业务 (契约如此, 再兜一层). */
+    private void recordCall(CallRecord record) {
+        if (callRecordSink == null || record == null) {
+            return;
+        }
+        try {
+            callRecordSink.record(record);
+        } catch (Throwable t) {
+            log.warn("call-record sink rejected record: {}", t.getMessage());
+        }
+    }
+
+    /** 组装明细的公共字段; usage 侧字段由 {@link CallRecord#setUsage} 按台账记录补齐. */
+    private CallRecord baseRecord(String requestId, long startedAtMs, ApiKey key,
+                                  String requestedModel, ModelRouter.Resolved resolved) {
+        return new CallRecord()
+                .setRequestId(requestId)
+                .setStartedAtMs(startedAtMs)
+                .setApiKeyId(key == null ? "internal" : key.getId())
+                .setTenantCode(key == null ? null : key.getTenantCode())
+                .setRequestedModel(requestedModel)
+                .setServedModel(resolved.canonical())
+                .setVendor(resolved.vendor() == null ? null : resolved.vendor().code());
+    }
+
+    /**
+     * 失败明细: 错误码/状态码从异常里如实取, 非 GatewayException 记异常类名;
+     * 最后尝试的凭据/次数由调用方带出 (路由/鉴权阶段失败时为 null/-1, 尚未开始尝试).
+     */
+    private void recordFailure(String requestId, long startedAtMs, long startNs, ApiKey key,
+                               String requestedModel, Throwable t, boolean stream,
+                               ProviderInvoker.Handle served, int attempts) {
+        if (callRecordSink == null) {
+            return;
+        }
+        String code = t instanceof GatewayException ? ((GatewayException) t).getCode() : t.getClass().getSimpleName();
+        Integer status = ProviderInvoker.httpStatusOf(t);
+        if (status == null && t instanceof GatewayException) {
+            status = ((GatewayException) t).getHttpStatus();
+        }
+        recordCall(new CallRecord()
+                .setRequestId(requestId)
+                .setStartedAtMs(startedAtMs)
+                .setDurationMs(elapsedMs(startNs))
+                .setApiKeyId(key == null ? "internal" : key.getId())
+                .setTenantCode(key == null ? null : key.getTenantCode())
+                .setRequestedModel(requestedModel)
+                .setCredentialAlias(served == null ? null : served.alias())
+                .setStream(stream)
+                .setProtocol(stream ? CallRecord.PROTOCOL_STREAM : CallRecord.PROTOCOL_CHAT)
+                .setStatus(CallRecord.STATUS_FAILED)
+                .setErrorCode(code)
+                .setHttpStatus(status)
+                .setAttempts(attempts));
+    }
+
+    private static long elapsedMs(long startNs) {
+        return Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
+    }
+
+    private static Long millisSince(long startNs, long firstChunkNs) {
+        return firstChunkNs == 0L ? null : Math.max(0L, (firstChunkNs - startNs) / 1_000_000L);
     }
 
     // ---- UnifiedRequest → kernel ChatCompletionsRequest ----

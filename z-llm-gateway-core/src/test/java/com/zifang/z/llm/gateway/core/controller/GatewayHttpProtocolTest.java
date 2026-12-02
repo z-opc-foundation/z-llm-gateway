@@ -16,6 +16,7 @@ import com.zifang.z.llm.gateway.core.service.ChatGatewayService;
 import com.zifang.z.llm.gateway.core.service.EmbeddingService;
 import com.zifang.z.llm.gateway.core.service.MultimodalChatRelay;
 import com.zifang.z.llm.gateway.core.service.RateLimiter;
+import com.zifang.z.llm.gateway.core.service.RerankService;
 import com.zifang.z.llm.gateway.core.support.FakeLlmProvider;
 import com.zifang.z.llm.gateway.core.support.FakeUpstreamHttp;
 import com.zifang.z.llm.gateway.core.support.TestFixtures;
@@ -98,11 +99,13 @@ public class GatewayHttpProtocolTest {
         service.setRelay(relay);
         EmbeddingService embeddingService = new EmbeddingService(props, store, router, invoker,
                 ledger, rateLimiter, new AccessControl(props), upstream);
+        RerankService rerankService = new RerankService(props, store, router, invoker,
+                ledger, rateLimiter, new AccessControl(props), upstream);
 
         ApiKeyService apiKeyService = new ApiKeyService(props);
         apiKeyService.afterPropertiesSet();
         openaiController = new OpenAIController(service, apiKeyService, rateLimiter, router,
-                embeddingService);
+                embeddingService, rerankService);
         openaiMvc = MockMvcBuilders.standaloneSetup(openaiController)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

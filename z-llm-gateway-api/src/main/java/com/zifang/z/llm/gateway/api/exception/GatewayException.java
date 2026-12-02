@@ -67,6 +67,12 @@ public class GatewayException extends RuntimeException {
         return new GatewayException(402, "quota_exceeded", message);
     }
 
+    /** 403 — 模型未配价且开了缺价拒绝 (z.llm.reject-unpriced): 拒绝服务而不是按 0 成本放行. */
+    public static GatewayException priceNotConfigured(String model) {
+        return new GatewayException(403, "price_not_configured",
+                "Model not priced, and reject-unpriced is enabled: " + model);
+    }
+
     /** 502 — 上游 vendor 调用失败. */
     public static GatewayException upstreamFailed(String message, Throwable cause) {
         return new GatewayException(502, "upstream_failed", message, cause);

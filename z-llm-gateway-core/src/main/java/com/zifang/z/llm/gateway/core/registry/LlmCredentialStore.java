@@ -60,12 +60,27 @@ public class LlmCredentialStore implements InitializingBean {
      * 否则前端配置的模型在网关运行时不可见, 请求必然 model not found.
      *
      * <p>按 alias 去重: 受管凭据覆盖同 alias 的静态配置凭据 (DB 是配置面的权威).
+     *
+     * <p>防呆: 上一份受管凭据非空而本次推送为空时<b>拒绝替换</b>并返回 false.
+     * "从有变全空"几乎总是连错库 / 查询故障 / 清表事故, 而不是用户真的一次删光了所有
+     * 供应商; 此时保持旧快照继续服务 (被撤回的凭据至多多活到重启) 远比让全部模型
+     * 瞬间 404 安全. 确要清空时, 重启进程即可 (启动装载不受此闸约束).
+     *
+     * @return 是否已应用; false = 被防呆闸拒绝, 运行时保持原快照
      */
-    public synchronized void applyManaged(List<LlmCredential> managed) {
-        this.managedCredentials = managed == null
+    public synchronized boolean applyManaged(List<LlmCredential> managed) {
+        List<LlmCredential> incoming = managed == null
                 ? java.util.Collections.emptyList()
                 : new ArrayList<>(managed);
+        if (incoming.isEmpty() && !managedCredentials.isEmpty()) {
+            log.error("managed credential push would clear the managed set (previous {} credentials) "
+                    + "- rejected to protect the running snapshot; restart to apply an intentional wipe",
+                    managedCredentials.size());
+            return false;
+        }
+        this.managedCredentials = incoming;
         rebuild();
+        return true;
     }
 
     private void rebuild() {

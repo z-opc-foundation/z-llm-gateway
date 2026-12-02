@@ -195,6 +195,12 @@ public class ProviderInvoker {
         return execute(vendor, null, attemptsCap, body);
     }
 
+    /** 同上, 但通过 {@code attemptsSink} 回传实际尝试的凭据次数 (调用明细用). */
+    public <T> T execute(Vendor vendor, int attemptsCap, Function<Handle, T> body,
+                         java.util.function.IntConsumer attemptsSink) {
+        return execute(vendor, null, attemptsCap, body, attemptsSink);
+    }
+
     /**
      * 带 failover 的执行, 候选池可锁定到单条凭据.
      *
@@ -202,6 +208,17 @@ public class ProviderInvoker {
      * @param alias 路由锁定的凭据别名; null 表示该 vendor 全池参与
      */
     public <T> T execute(Vendor vendor, String alias, int attemptsCap, Function<Handle, T> body) {
+        return execute(vendor, alias, attemptsCap, body, null);
+    }
+
+    /**
+     * 同上, 但通过 {@code attemptsSink} 回传实际尝试的凭据次数 (含失败尝试, 不含未发生的).
+     *
+     * <p>调用明细要如实记录"这次请求换了几手", 而循环细节不外泄 — 用一个 int 消费者把
+     * 事实带出去, 不为此暴露池子结构.
+     */
+    public <T> T execute(Vendor vendor, String alias, int attemptsCap, Function<Handle, T> body,
+                         java.util.function.IntConsumer attemptsSink) {
         GatewayProperties.Retry retry = properties.getRetry();
         List<Handle> pool = retry.isEnabled()
                 ? candidatesWithOverflow(vendor, alias)
@@ -220,10 +237,16 @@ public class ProviderInvoker {
             try {
                 T result = body.apply(h);
                 reportSuccess(h);
+                if (attemptsSink != null) {
+                    attemptsSink.accept(tried);
+                }
                 return result;
             } catch (Throwable t) {
                 last = t;
                 if (!retryable(t)) {
+                    if (attemptsSink != null) {
+                        attemptsSink.accept(tried);
+                    }
                     throw propagate(t);
                 }
                 reportFailure(h, t);
@@ -240,6 +263,9 @@ public class ProviderInvoker {
                     sleepBackoff(retry, i);
                 }
             }
+        }
+        if (attemptsSink != null) {
+            attemptsSink.accept(tried);
         }
         throw poolExhausted(tried, vendor, last);
     }
