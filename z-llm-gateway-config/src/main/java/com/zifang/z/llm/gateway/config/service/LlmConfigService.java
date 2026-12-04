@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.zifang.z.llm.gateway.api.dto.LlmCredential;
 import com.zifang.z.llm.gateway.config.dto.LlmModelDto;
 import com.zifang.z.llm.gateway.config.dto.LlmProviderDto;
+import com.zifang.z.llm.gateway.config.dto.RuntimeSyncDto;
 import com.zifang.z.llm.gateway.config.dto.ToolTemplateDto;
 import com.zifang.z.llm.gateway.config.entity.AgentToolTemplate;
 import com.zifang.z.llm.gateway.config.entity.LlmModel;
@@ -73,7 +74,9 @@ public class LlmConfigService {
     @BizMethod(name = "deleteProvider", module = "z-llm-gateway", description = "", operation = BizMethod.Operation.DELETE)
     public void deleteProvider(Long id) {
         providerMapper.deleteById(id);
-        pushManagedToRuntime();
+        // 用户显式删除供应商: 只有 DB 里确实已经没有供应商行时, 才允许把受管凭据清空
+        // (否则"从有变全空"的防呆闸会拦下, 删完还得重启进程才能让这些模型下线).
+        pushManagedToRuntime(true);
     }
 
     // ==================== Model ====================
@@ -189,20 +192,36 @@ public class LlmConfigService {
      * 合并进凭据池并重建 provider 注册表, 使前端新增/修改的模型立即可被 ModelRouter 路由.
      */
     @BizMethod(name = "把 DB 里启用的供应商/模型全量映射成受管凭据, 推给网关运行时", module = "z-llm-gateway", description = "把 DB 里启用的供应商/模型全量映射成受管凭据, 推给网关运行时. 无运行时 (纯配置面板) 时为 no-op. 有运行时则覆盖式下发: 受管凭据按 alias 合并进凭据池并重建 provider 注册表, 使前端新增/修改的模型立即可被 ModelRouter 路由.", operation = BizMethod.Operation.ACTION)
-    public void pushManagedToRuntime() {
+    public RuntimeSyncDto pushManagedToRuntime() {
+        return pushManagedToRuntime(false);
+    }
+
+    /**
+     * 推送受管凭据; {@code explicitWipe} 表达"调用方明确知道 DB 里已无供应商".
+     *
+     * <p>只有真删光供应商时受管凭据才会变空, 此时允许清空运行时快照 (否则删完还得重启);
+     * 其余来源 (定时对账、手动同步) 一律按普通推送处理, 空集会被防呆闸拦下。
+     */
+    private RuntimeSyncDto pushManagedToRuntime(boolean explicitWipe) {
         if (managedRuntime == null) {
-            return;
+            return new RuntimeSyncDto(false, false, 0);
+        }
+        if (providerMapper == null || modelMapper == null) {
+            // 无数据源的部署 (只装了配置面板): 没有 DB 就没有可对账的真相, 直接跳过.
+            return new RuntimeSyncDto(true, false, 0);
         }
         List<LlmProvider> providers = providerMapper.selectList(null);
         List<LlmModel> models = modelMapper.selectList(null);
         List<LlmCredential> managed = ManagedCredentialMapper.toCredentials(providers, models);
-        managedRuntime.applyManaged(managed);
+        boolean wipe = explicitWipe && providers != null && providers.isEmpty();
+        boolean applied = managedRuntime.applyManaged(managed, wipe);
+        return new RuntimeSyncDto(true, applied, managed.size());
     }
 
     /** 供控制器/运维手动触发一次 DB→运行时同步. */
     @BizMethod(name = "供控制器/运维手动触发一次 DB→运行时同步", module = "z-llm-gateway", description = "供控制器/运维手动触发一次 DB→运行时同步.", operation = BizMethod.Operation.ACTION)
-    public void syncRuntime() {
-        pushManagedToRuntime();
+    public RuntimeSyncDto syncRuntime() {
+        return pushManagedToRuntime(false);
     }
 
     // ==================== DTO Converters ====================

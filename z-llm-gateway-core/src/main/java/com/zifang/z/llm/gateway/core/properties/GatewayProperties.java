@@ -50,6 +50,15 @@ public class GatewayProperties {
      */
     private String apiKeyStorePath;
 
+    /**
+     * 运维覆盖层凭据的落盘路径 (可选).
+     *
+     * <p>控制面直接改上游凭据 (alias/apiKey/baseUrl…) 时, 若配了这个路径, 改动会落盘,
+     * 重启后自动恢复; 不配则纯内存态 (重启后覆盖丢失)。
+     * <p>文件里含上游 apiKey 明文, 路径必须放在运行方能管控的位置。
+     */
+    private String credentialStorePath;
+
     /** 默认最大 token 上限 (越权拒绝). */
     private Integer maxTokensLimit = 32768;
 
@@ -318,6 +327,14 @@ public class GatewayProperties {
 
     public void setApiKeyStorePath(String apiKeyStorePath) {
         this.apiKeyStorePath = apiKeyStorePath;
+    }
+
+    public String getCredentialStorePath() {
+        return credentialStorePath;
+    }
+
+    public void setCredentialStorePath(String credentialStorePath) {
+        this.credentialStorePath = credentialStorePath;
     }
 
     public Integer getMaxTokensLimit() {

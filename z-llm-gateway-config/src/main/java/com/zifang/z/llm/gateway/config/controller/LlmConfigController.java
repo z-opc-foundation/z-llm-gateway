@@ -5,6 +5,7 @@ import com.zifang.util.core.meta.Result;
 import com.zifang.z.llm.gateway.config.auth.LlmConfigAccess;
 import com.zifang.z.llm.gateway.config.dto.LlmModelDto;
 import com.zifang.z.llm.gateway.config.dto.LlmProviderDto;
+import com.zifang.z.llm.gateway.config.dto.RuntimeSyncDto;
 import com.zifang.z.llm.gateway.config.dto.ToolTemplateDto;
 import com.zifang.z.llm.gateway.config.service.LlmConfigService;
 import com.zifang.z.llm.gateway.config.service.LlmPriceService;
@@ -41,6 +42,7 @@ import java.util.List;
  *   <li>GET    /tool-template?toolCode= — 按编码查询工具模板</li>
  *   <li>POST   /tool-template/create — 创建工具模板</li>
  *   <li>POST   /tool-template/delete — 删除工具模板</li>
+ *   <li>POST   /runtime/sync — 把 DB 里的供应商/模型全量对账进网关运行时</li>
  * </ul>
  */
 @Tag(name = "z-llm-配置")
@@ -232,6 +234,13 @@ public class LlmConfigController {
     @BizApi(summary = "syncPrices", description = "", tags = { "z-llm-gateway" })
     public Result<Object> syncPrices() {
         return Result.success(priceService.pushCurrentToRuntime());
+    }
+
+    @Operation(summary = "把 DB 里的供应商/模型全量对账进网关运行时 (改库后立即生效用)")
+    @PostMapping("/runtime/sync")
+    @BizApi(summary = "syncRuntime", description = "", tags = { "z-llm-gateway" })
+    public Result<RuntimeSyncDto> syncRuntime() {
+        return Result.success(llmConfigService.syncRuntime());
     }
 }
 

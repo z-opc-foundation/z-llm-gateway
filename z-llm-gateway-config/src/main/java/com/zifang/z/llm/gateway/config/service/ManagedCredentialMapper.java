@@ -7,10 +7,9 @@ import com.zifang.z.llm.gateway.config.entity.LlmProvider;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * DB 里的 Provider/Model 元数据 → 网关运行时 {@link LlmCredential} 的映射 (纯函数, 可单测).
@@ -20,7 +19,9 @@ import java.util.Set;
  *   <li>alias = providerCode (路由键)</li>
  *   <li>vendor = 由 providerType 解析 (openai/anthropic/deepseek/qwen/dashscope/gemini)</li>
  *   <li>apiKey / baseUrl / priority 原样透传</li>
- *   <li>allowedModels = 该 provider 下 enabled 的 modelCode 集合 (服务能力白名单)</li>
+ *   <li>allowedModels = 该 provider 下 enabled 的 modelCode 集合 (服务能力白名单);
+ *       集合为空时也照样下发 (空 = 该 provider 不服务任何模型), 不能留成 null ——
+ *       null 在运行时表示"不限制", 会让一个模型全被禁用的 provider 认领网关上所有模型</li>
  *   <li>status = enabled ? active : disabled</li>
  * </ul>
  *
@@ -73,10 +74,11 @@ public final class ManagedCredentialMapper {
             c.setBaseUrl(p.getBaseUrl());
             c.setPriority(p.getPriority());
             c.setStatus(isEnabled(p.getEnabled()) ? "active" : "disabled");
+            // 白名单恒非 null: 空集合 = 该供应商当前一个启用模型都没有, 运行时不得让它认领任何模型.
             List<String> allowed = modelsByProvider.get(p.getProviderCode());
-            if (allowed != null && !allowed.isEmpty()) {
-                c.setAllowedModels(new ArrayList<>(new HashSet<>(allowed)));
-            }
+            c.setAllowedModels(allowed == null
+                    ? new ArrayList<>()
+                    : new ArrayList<>(new LinkedHashSet<>(allowed)));
             out.add(c);
         }
         return out;

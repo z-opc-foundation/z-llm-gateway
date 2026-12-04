@@ -38,7 +38,19 @@ public class LlmManagedRuntime {
      * @return 是否已应用; false = 被"从有变全空"防呆闸拒绝
      */
     public boolean applyManaged(List<LlmCredential> managed) {
-        if (!credentialStore.applyManaged(managed)) {
+        return applyManaged(managed, false);
+    }
+
+    /**
+     * 应用一批受管凭据并重建 provider 缓存; {@code explicitWipe} 表达"这次清空是用户明确要的".
+     *
+     * <p>语义见 {@link LlmCredentialStore#applyManaged(List, boolean)}: 只有配置面确认
+     * 用户显式删光供应商时才传 true, 定时对账等自动来源一律传 false。
+     *
+     * @return 是否已应用; false = 被"从有变全空"防呆闸拒绝
+     */
+    public boolean applyManaged(List<LlmCredential> managed, boolean explicitWipe) {
+        if (!credentialStore.applyManaged(managed, explicitWipe)) {
             return false;
         }
         providerRegistry.rebuild();

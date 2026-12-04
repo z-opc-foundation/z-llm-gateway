@@ -3,9 +3,12 @@ package com.zifang.z.llm.gateway.starter.autoconfig;
 import com.zifang.z.llm.gateway.core.auth.AccessControl;
 import com.zifang.z.llm.gateway.core.credential.ApiKeyService;
 import com.zifang.z.llm.gateway.core.credential.persist.ApiKeyPersistence;
+import com.zifang.z.llm.gateway.core.credential.persist.CredentialOverridePersistence;
 import com.zifang.z.llm.gateway.core.credential.persist.JsonFileApiKeyPersistence;
+import com.zifang.z.llm.gateway.core.credential.persist.JsonFileCredentialOverridePersistence;
 import com.zifang.z.llm.gateway.core.credential.persist.NoopApiKeyPersistence;
 import com.zifang.z.llm.gateway.core.properties.GatewayProperties;
+import com.zifang.z.llm.gateway.core.registry.CredentialOverrideService;
 import com.zifang.z.llm.gateway.core.registry.LlmCredentialStore;
 import com.zifang.z.llm.gateway.core.registry.LlmManagedRuntime;
 import com.zifang.z.llm.gateway.core.registry.LlmProviderRegistry;
@@ -22,6 +25,8 @@ import com.zifang.z.llm.gateway.core.usage.CallRecordListener;
 import com.zifang.z.llm.gateway.core.usage.CallRecordSink;
 import com.zifang.z.llm.gateway.core.usage.CompositeCallRecordSink;
 import com.zifang.z.llm.gateway.core.usage.DailyTokenCounter;
+import com.zifang.z.llm.gateway.core.usage.DailyTokenStore;
+import com.zifang.z.llm.gateway.core.usage.DistributedCounterStore;
 import com.zifang.z.llm.gateway.core.usage.PriceRegistry;
 import com.zifang.z.llm.gateway.core.usage.PriceResolver;
 import com.zifang.z.llm.gateway.core.usage.RingBufferCallRecordSink;
@@ -79,11 +84,18 @@ public class ZLlmAutoConfiguration {
     }
 
     @Bean("zLlmRateLimiter")
-    public RateLimiter rateLimiter(GatewayProperties properties, DailyTokenCounter dailyTokenCounter) {
+    public RateLimiter rateLimiter(GatewayProperties properties, DailyTokenCounter dailyTokenCounter,
+                                   ObjectProvider<DistributedCounterStore> counterStore) {
         RateLimiter limiter = new RateLimiter(properties);
         // 日闸计数器可被宿主覆盖 (zLlmDailyTokenCounter 是 @ConditionalOnMissingBean);
         // 未覆盖时用进程内实现, 单实例部署语义完整.
         limiter.setDailyTokenCounter(dailyTokenCounter);
+        // 分布式计数器 (如 z-cache) 存在时, 限流窗口桶与并发占用改走共享存储,
+        // 多实例部署口径全集群一致; 没有则保持进程内桶.
+        DistributedCounterStore store = counterStore.getIfAvailable();
+        if (store != null) {
+            limiter.setCounterStore(store);
+        }
         return limiter;
     }
 
@@ -93,8 +105,9 @@ public class ZLlmAutoConfiguration {
      */
     @Bean("zLlmDailyTokenCounter")
     @ConditionalOnMissingBean(DailyTokenCounter.class)
-    public DailyTokenCounter dailyTokenCounter() {
-        return new DailyTokenCounter();
+    public DailyTokenCounter dailyTokenCounter(ObjectProvider<DailyTokenStore> store) {
+        DailyTokenStore shared = store.getIfAvailable();
+        return shared == null ? new DailyTokenCounter() : new DailyTokenCounter(shared);
     }
 
     /** 调用明细的内存环形缓冲 — 控制面 {@code /z-llm/admin/records} 的数据源. */
@@ -129,6 +142,26 @@ public class ZLlmAutoConfiguration {
     public LlmManagedRuntime llmManagedRuntime(LlmCredentialStore credentialStore,
                                                LlmProviderRegistry providerRegistry) {
         return new LlmManagedRuntime(credentialStore, providerRegistry);
+    }
+
+    /**
+     * 运维覆盖层服务 — 控制面直接改上游凭据, 改完立刻生效.
+     *
+     * <p>覆盖层落盘到 {@code z.llm.credential-store-path} (配了才落), 重启后自动恢复;
+     * 没配就是纯内存态 (重启后覆盖丢失, 但不影响静态配置与 DB 配置面)。
+     */
+    @Bean("zLlmCredentialOverrideService")
+    public CredentialOverrideService credentialOverrideService(GatewayProperties properties,
+                                                               LlmCredentialStore credentialStore,
+                                                               LlmProviderRegistry providerRegistry) {
+        CredentialOverridePersistence persistence = (properties.getCredentialStorePath() == null
+                || properties.getCredentialStorePath().isBlank())
+                ? new CredentialOverridePersistence.Noop()
+                : new JsonFileCredentialOverridePersistence(properties.getCredentialStorePath());
+        CredentialOverrideService service = new CredentialOverrideService(credentialStore,
+                providerRegistry, persistence);
+        service.restore();
+        return service;
     }
 
     @Bean("zLlmProviderInvoker")

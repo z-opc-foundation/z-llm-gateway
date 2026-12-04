@@ -14,6 +14,7 @@ import com.zifang.z.llm.gateway.core.credential.AuthorizationExtractor;
 import com.zifang.z.llm.gateway.core.mapper.AnthropicRequestMapper;
 import com.zifang.z.llm.gateway.core.service.ChatGatewayService;
 import com.zifang.z.llm.gateway.core.service.RateLimiter;
+import com.zifang.z.llm.gateway.core.usage.TokenEstimator;
 import com.zifang.z.meta.api.annotation.BizApi;
 import com.zifang.z.meta.api.annotation.BizField;
 import com.zifang.z.meta.api.annotation.BizParam;
@@ -95,26 +96,26 @@ public class AnthropicController {
     /**
      * token 计数 (估算).
      *
-     * <p>网关这层没有各 vendor 的 tokenizer, 因此按 "约 4 字符 = 1 token" 估算,
+     * <p>网关这层没有各 vendor 的 tokenizer, 因此按字符形态近似: CJK 约 1 字 1 token、
+     * 其它非 ASCII 约 2 字符 1 token、ASCII 约 4 字符 1 token,
      * 并在响应里以 {@code estimate=true} 明示 —— 宁可给出带标记的近似值,
      * 也不要让只依赖"端点存在"的客户端拿不到任何预算信号.
      */
     @PostMapping(value = "/messages/count_tokens", consumes = MediaType.APPLICATION_JSON_VALUE)
-    @BizApi(summary = "token 计数 (估算)", description = "token 计数 (估算). 网关这层没有各 vendor 的 tokenizer, 因此按 \"约 4 字符 = 1 token\" 估算, 并在响应里以 estimate=true 明示 —— 宁可给出带标记的近似值, 也不要让只依赖\"端点存在\"的客户端拿不到任何预算信号.", tags = { "z-llm-gateway" })
+    @BizApi(summary = "token 计数 (估算)", description = "token 计数 (估算). 网关这层没有各 vendor 的 tokenizer, 因此按字符形态近似 (CJK 约 1 字 1 token、其它非 ASCII 约 2 字符 1 token、ASCII 约 4 字符 1 token), 并在响应里以 estimate=true 明示 —— 宁可给出带标记的近似值, 也不要让只依赖\"端点存在\"的客户端拿不到任何预算信号.", tags = { "z-llm-gateway" })
     public ResponseEntity<Map<String, Object>> countTokens(@RequestBody @BizParam(name = "body", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.BODY) String body) {
         JsonCursor root0 = parseBody(body);
         UnifiedRequest unified = normalize(mapper.parse(root0));
-        long chars = textLen(unified.getMessages());
+        long inputTokens = TokenEstimator.estimateAll(texts(unified.getMessages()));
         if (root0.has("system")) {
-            chars += JsonUtil.toJson(root0.path("system").value()).length();
+            inputTokens += TokenEstimator.estimate(JsonUtil.toJson(root0.path("system").value()));
         }
         if (root0.has("tools")) {
-            chars += JsonUtil.toJson(root0.path("tools").value()).length();
+            inputTokens += TokenEstimator.estimate(JsonUtil.toJson(root0.path("tools").value()));
         }
         Map<String, Object> root = new LinkedHashMap<>();
         Map<String, Object> usage = new LinkedHashMap<>();
         root.put("usage", usage);
-        long inputTokens = (long) Math.ceil(chars / 4.0);
         usage.put("input_tokens", inputTokens);
         usage.put("cache_creation_input_tokens", 0);
         usage.put("cache_read_input_tokens", 0);
@@ -245,27 +246,28 @@ public class AnthropicController {
         return null;
     }
 
-    private static long textLen(List<UnifiedMessage> msgs) {
-        long n = 0L;
+    /** 消息里的全部文本片段 — 供 token 估算逐段累计. */
+    private static List<String> texts(List<UnifiedMessage> msgs) {
+        List<String> out = new ArrayList<>();
         if (msgs == null) {
-            return 0L;
+            return out;
         }
         for (UnifiedMessage m : msgs) {
             if (m == null) {
                 continue;
             }
             if (m.getContent() != null) {
-                n += m.getContent().length();
+                out.add(m.getContent());
             }
             if (m.getContents() != null) {
                 for (com.zifang.z.llm.gateway.api.dto.ContentPart p : m.getContents()) {
                     if (p != null && p.getText() != null) {
-                        n += p.getText().length();
+                        out.add(p.getText());
                     }
                 }
             }
         }
-        return n;
+        return out;
     }
 
     private void acquireOrThrow(ApiKey key, HttpServletResponse resp) {

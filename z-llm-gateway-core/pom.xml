@@ -121,6 +121,17 @@
             <artifactId>slf4j-api</artifactId>
         </dependency>
 
+        <!-- z-cache 客户端: 只给 "分布式限流/日计数" 的 z-cache 实现用.
+             provided = 编译期需要、运行期由引入方自己摆 (不传递), 因此本仓的
+             z-cache 类必须由 @ConditionalOnClass(ZCacheClient.class) 兜住 ——
+             客户端不在 classpath 时那些 bean 不装配, 网关照常用进程内实现。 -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-cache-client</artifactId>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+
         <!-- 单元测试 -->
         <!-- HTTP 协议层测试 (MockMvc): 双协议 controller 此前 0 覆盖 -->
         <dependency>

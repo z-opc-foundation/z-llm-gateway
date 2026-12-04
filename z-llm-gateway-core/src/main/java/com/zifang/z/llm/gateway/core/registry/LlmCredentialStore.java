@@ -42,6 +42,15 @@ public class LlmCredentialStore implements InitializingBean {
     /** 由配置面 (DB) 下发的受管凭据; 按 alias 覆盖同名的静态配置凭据. 空 = 不参与. */
     private volatile List<LlmCredential> managedCredentials = java.util.Collections.emptyList();
 
+    /**
+     * 运维在控制面直接改的凭据 (覆盖层), 优先级高于静态配置与受管凭据.
+     *
+     * <p>存在的理由: 上游 apiKey 轮换、临时加一条兜底上游, 都不该要求重启进程 ——
+     * 容器里的环境变量是启动时注入的, 改 yml 也要重启; 这层给运维一条运行时可改、
+     * 可持久化的旁路。空 = 不参与。
+     */
+    private volatile List<LlmCredential> overrideCredentials = java.util.Collections.emptyList();
+
     @Override
     public void afterPropertiesSet() {
         reload();
@@ -64,19 +73,36 @@ public class LlmCredentialStore implements InitializingBean {
      * <p>防呆: 上一份受管凭据非空而本次推送为空时<b>拒绝替换</b>并返回 false.
      * "从有变全空"几乎总是连错库 / 查询故障 / 清表事故, 而不是用户真的一次删光了所有
      * 供应商; 此时保持旧快照继续服务 (被撤回的凭据至多多活到重启) 远比让全部模型
-     * 瞬间 404 安全. 确要清空时, 重启进程即可 (启动装载不受此闸约束).
+     * 瞬间 404 安全.
      *
      * @return 是否已应用; false = 被防呆闸拒绝, 运行时保持原快照
      */
     public synchronized boolean applyManaged(List<LlmCredential> managed) {
+        return applyManaged(managed, false);
+    }
+
+    /**
+     * 应用受管凭据, {@code explicitWipe} 表达"这次清空是用户明确要的".
+     *
+     * <p>只有用户显式删光供应商 (配置面在删除后确认 DB 里已无供应商) 才传 true ——
+     * 那时"受管凭据为空"是真实状态而不是查询故障, 不该被防呆闸拦下, 否则删完还得重启进程。
+     * 任何非显式来源的清空 (定时对账、查询异常) 一律走 false, 保持旧快照。
+     *
+     * @return 是否已应用; false = 被防呆闸拒绝, 运行时保持原快照
+     */
+    public synchronized boolean applyManaged(List<LlmCredential> managed, boolean explicitWipe) {
         List<LlmCredential> incoming = managed == null
                 ? java.util.Collections.emptyList()
                 : new ArrayList<>(managed);
-        if (incoming.isEmpty() && !managedCredentials.isEmpty()) {
+        if (incoming.isEmpty() && !managedCredentials.isEmpty() && !explicitWipe) {
             log.error("managed credential push would clear the managed set (previous {} credentials) "
                     + "- rejected to protect the running snapshot; restart to apply an intentional wipe",
                     managedCredentials.size());
             return false;
+        }
+        if (incoming.isEmpty() && explicitWipe && !managedCredentials.isEmpty()) {
+            log.warn("managed credential set wiped explicitly ({} credentials dropped) "
+                    + "- the gateway will stop serving those models", managedCredentials.size());
         }
         this.managedCredentials = incoming;
         rebuild();
@@ -84,7 +110,7 @@ public class LlmCredentialStore implements InitializingBean {
     }
 
     private void rebuild() {
-        // 先按 alias 归集: 静态配置为底, 受管凭据按 alias 覆盖.
+        // 先按 alias 归集: 静态配置为底, 受管凭据按 alias 覆盖, 运维覆盖层最后压顶.
         Map<String, LlmCredential> byAliasMap = new java.util.LinkedHashMap<>();
         for (LlmCredential cred : properties.getCredentials()) {
             if (cred.getAlias() == null || cred.getAlias().isEmpty()) {
@@ -93,6 +119,12 @@ public class LlmCredentialStore implements InitializingBean {
             byAliasMap.put(cred.getAlias(), cred);
         }
         for (LlmCredential cred : managedCredentials) {
+            if (cred.getAlias() == null || cred.getAlias().isEmpty()) {
+                continue;
+            }
+            byAliasMap.put(cred.getAlias(), cred);
+        }
+        for (LlmCredential cred : overrideCredentials) {
             if (cred.getAlias() == null || cred.getAlias().isEmpty()) {
                 continue;
             }
@@ -123,8 +155,30 @@ public class LlmCredentialStore implements InitializingBean {
         this.byVendor.putAll(newByVendor);
         this.byAlias.clear();
         this.byAlias.putAll(newByAlias);
-        log.info("LlmCredentialStore reloaded: vendors={}, total={}, managed={}",
-                newByVendor.size(), newByAlias.size(), managedCredentials.size());
+        log.info("LlmCredentialStore reloaded: vendors={}, total={}, managed={}, overrides={}",
+                newByVendor.size(), newByAlias.size(), managedCredentials.size(),
+                overrideCredentials.size());
+    }
+
+    /**
+     * 应用运维覆盖层的凭据 (控制面直接改的那批), 与静态配置、受管凭据合并后重建.
+     *
+     * <p>与 {@link #applyManaged} 的差别: 这里<b>没有</b>"从有变全空"的防呆闸 ——
+     * 运维在控制面上明确点的操作, 空就是"把这些覆盖撤掉", 不该被当成故障拦下。
+     *
+     * @return 覆盖层当前生效的凭据条数
+     */
+    public synchronized int applyOverrides(List<LlmCredential> overrides) {
+        this.overrideCredentials = overrides == null
+                ? java.util.Collections.emptyList()
+                : new ArrayList<>(overrides);
+        rebuild();
+        return this.overrideCredentials.size();
+    }
+
+    /** 当前运维覆盖层的凭据. */
+    public List<LlmCredential> overrides() {
+        return java.util.Collections.unmodifiableList(new ArrayList<>(overrideCredentials));
     }
 
     /** 按 vendor 列出所有可用凭据 (已按 priority 排序). */
@@ -158,18 +212,30 @@ public class LlmCredentialStore implements InitializingBean {
     /**
      * 该凭据是否声明自己服务这个 model.
      *
-     * <p>{@code allowedModels} 为空 = 不限制; 否则按大小写不敏感的精确名匹配,
-     * 单条 {@code "*"} 同样视为不限制。两个 OpenAI 兼容上游 (如官方与本地
-     * Ollama/OpenAI 代理) 共用 {@code vendor=OPENAI} 时, 这个白名单是唯一的
-     * 区分手段 —— 否则按 priority 取第一个凭据, 两个上游会被当成同一个。
+     * <p>两个 OpenAI 兼容上游 (如官方与本地 Ollama/OpenAI 代理) 共用 {@code vendor=OPENAI} 时,
+     * 这个白名单是唯一的区分手段 —— 否则按 priority 取第一个凭据, 两个上游会被当成同一个。
+     *
+     * <p>三种语义, 靠 {@code allowedModels} 是否为 null 区分:
+     * <ul>
+     *   <li>null — 未声明白名单, 不限制 (静态配置的常规形态)</li>
+     *   <li>空列表 — 显式声明"不服务任何模型" (该供应商的模型被全部禁用)</li>
+     *   <li>非空 — 按名单精确匹配 (大小写不敏感); 单条 {@code "*"} 视为不限制</li>
+     * </ul>
+     *
+     * <p>空列表必须与 null 区分开: 受管凭据的白名单来自 DB 里该供应商的启用模型集合,
+     * 集合为空意味着"这个供应商当前一个模型都没开", 若按"不限制"处理, 它会认领
+     * 网关上所有模型 —— 把请求路由到一台没有对应模型的机器上。
      */
     public boolean serves(LlmCredential cred, String model) {
         if (cred == null || model == null) {
             return false;
         }
         List<String> allowed = cred.getAllowedModels();
-        if (allowed == null || allowed.isEmpty()) {
+        if (allowed == null) {
             return true;
+        }
+        if (allowed.isEmpty()) {
+            return false;
         }
         for (String a : allowed) {
             if (a == null) {

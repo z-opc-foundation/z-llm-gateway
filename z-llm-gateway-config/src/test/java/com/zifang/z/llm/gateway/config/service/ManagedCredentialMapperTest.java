@@ -63,6 +63,29 @@ public class ManagedCredentialMapperTest {
     }
 
     @Test
+    public void providerWithoutEnabledModelsGetsEmptyWhitelist() {
+        // 模型全被禁用的供应商: 白名单必须是空集合而不是 null ——
+        // null 在运行时表示"不限制", 会让它认领网关上所有模型.
+        List<LlmProvider> providers = List.of(provider("openai-idle", "openai", 1));
+        List<LlmModel> models = List.of(model("gpt-4o", "openai-idle", 0));
+
+        List<LlmCredential> out = ManagedCredentialMapper.toCredentials(providers, models);
+
+        assertEquals(1, out.size());
+        LlmCredential c = out.get(0);
+        assertNotNull("白名单恒非 null", c.getAllowedModels());
+        assertTrue("模型全禁用时白名单为空集合", c.getAllowedModels().isEmpty());
+    }
+
+    @Test
+    public void providerWithoutAnyModelRowGetsEmptyWhitelist() {
+        List<LlmProvider> providers = List.of(provider("openai-fresh", "openai", 1));
+        List<LlmCredential> out = ManagedCredentialMapper.toCredentials(providers, List.of());
+        assertNotNull(out.get(0).getAllowedModels());
+        assertTrue(out.get(0).getAllowedModels().isEmpty());
+    }
+
+    @Test
     public void disabledProviderHasDisabledStatus() {
         LlmProvider p = provider("openai-old", "openai", 0);
         List<LlmCredential> out = ManagedCredentialMapper.toCredentials(List.of(p), List.of());

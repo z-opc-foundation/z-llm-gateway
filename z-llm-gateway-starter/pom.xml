@@ -88,6 +88,17 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- z-cache 客户端: 只给 "分布式限流/日计数" 的自动装配用.
+             provided = 不传递给引入方, 由要开分布式限流的部署自己显式引入;
+             客户端不在 classpath 时 ZLlmZCacheAutoConfiguration 整体不装配
+             (@ConditionalOnClass), 网关退回进程内限流。 -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-cache-client</artifactId>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+
         <!-- starter 自身注册用 spring-web -->
         <dependency>
             <groupId>org.springframework</groupId>

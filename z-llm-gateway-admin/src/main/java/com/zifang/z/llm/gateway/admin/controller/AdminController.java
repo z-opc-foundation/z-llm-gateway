@@ -2,9 +2,11 @@ package com.zifang.z.llm.gateway.admin.controller;
 
 import com.zifang.z.llm.gateway.admin.service.AdminQueryService;
 import com.zifang.z.llm.gateway.api.dto.ApiKey;
+import com.zifang.z.llm.gateway.api.dto.LlmCredential;
 import com.zifang.z.llm.gateway.api.dto.Vendor;
 import com.zifang.z.llm.gateway.api.exception.GatewayException;
 import com.zifang.z.llm.gateway.core.credential.ApiKeyService;
+import com.zifang.z.llm.gateway.core.registry.CredentialOverrideService;
 import com.zifang.z.llm.gateway.core.registry.LlmCredentialStore;
 import com.zifang.z.llm.gateway.core.registry.LlmProviderRegistry;
 import com.zifang.z.llm.gateway.core.service.RateLimiter;
@@ -16,6 +18,7 @@ import com.zifang.z.meta.api.annotation.BizField;
 import com.zifang.z.meta.api.annotation.BizParam;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -52,9 +55,17 @@ public class AdminController {
     /** 可选: 调用明细环形缓冲 (setter 注入, 不破坏既有构造与直接 new 的测试). */
     private RingBufferCallRecordSink callRecords;
 
+    /** 可选: 运维覆盖层服务 (由 starter 装配; 纯 admin 部署时为 null). */
+    private CredentialOverrideService credentialOverrideService;
+
     @Autowired(required = false)
     public void setCallRecords(RingBufferCallRecordSink callRecords) {
         this.callRecords = callRecords;
+    }
+
+    @Autowired(required = false)
+    public void setCredentialOverrideService(CredentialOverrideService credentialOverrideService) {
+        this.credentialOverrideService = credentialOverrideService;
     }
 
     public AdminController(AdminQueryService query,
@@ -99,6 +110,61 @@ public class AdminController {
         Map<String, Object> out = new HashMap<>();
         out.put("total", credentialStore.size());
         out.put("byVendor", query.providers());
+        return out;
+    }
+
+    /**
+     * 新增或改写一条上游凭据 (运维覆盖层) — 改完立刻生效, 不必重启.
+     *
+     * <p>覆盖层优先级高于静态配置与 DB 配置面: 用来临时顶掉一把过期 key 或加一条兜底上游。
+     * 响应不回显 apiKey 明文。
+     */
+    @PostMapping("/credentials")
+    @BizApi(summary = "新增或改写一条上游凭据 (运维覆盖层)", description = "新增或改写一条上游凭据 (运维覆盖层), 改完立刻生效不必重启; 覆盖层优先级高于静态配置与 DB 配置面.", tags = { "z-llm-gateway" })
+    public Map<String, Object> upsertCredential(
+            @RequestBody @BizParam(name = "credential", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.BODY) LlmCredential body) {
+        if (credentialOverrideService == null) {
+            throw new GatewayException(501, "credential_override_unavailable",
+                    "credential override service is not wired (需要 z-llm-gateway-starter 装配)");
+        }
+        LlmCredential saved = credentialOverrideService.upsert(body);
+        Map<String, Object> out = new HashMap<>();
+        out.put("alias", saved.getAlias());
+        out.put("vendor", saved.getVendor() == null ? null : saved.getVendor().code());
+        out.put("status", saved.getStatus());
+        out.put("priority", saved.getPriority());
+        out.put("overrides", credentialOverrideService.list().size());
+        return out;
+    }
+
+    /** 撤掉一条覆盖层凭据 — 该 alias 回到静态配置/DB 配置面的版本. */
+    @DeleteMapping("/credentials/{alias}")
+    @BizApi(summary = "撤掉一条覆盖层凭据", description = "撤掉一条覆盖层凭据 — 该 alias 回到静态配置/DB 配置面的版本.", tags = { "z-llm-gateway" })
+    public Map<String, Object> removeCredential(
+            @PathVariable @BizParam(name = "alias", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.PATH) String alias) {
+        if (credentialOverrideService == null) {
+            throw new GatewayException(501, "credential_override_unavailable",
+                    "credential override service is not wired (需要 z-llm-gateway-starter 装配)");
+        }
+        boolean removed = credentialOverrideService.remove(alias);
+        Map<String, Object> out = new HashMap<>();
+        out.put("alias", alias);
+        out.put("removed", removed);
+        out.put("overrides", credentialOverrideService.list().size());
+        return out;
+    }
+
+    /** 从持久化文件重载覆盖层 (运维直接改文件后用). */
+    @PostMapping("/credentials/reload")
+    @BizApi(summary = "从持久化文件重载覆盖层凭据", description = "从持久化文件重载覆盖层凭据 (运维直接改文件后用).", tags = { "z-llm-gateway" })
+    public Map<String, Object> reloadCredentials() {
+        if (credentialOverrideService == null) {
+            throw new GatewayException(501, "credential_override_unavailable",
+                    "credential override service is not wired (需要 z-llm-gateway-starter 装配)");
+        }
+        int count = credentialOverrideService.reload();
+        Map<String, Object> out = new HashMap<>();
+        out.put("overrides", count);
         return out;
     }
 

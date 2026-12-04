@@ -85,8 +85,11 @@
              自家 5 个 reactor 坐标在 <dependencyManagement> 里钉的就是 ${revision}。
              ⚠ 2026-11-09 抬 0.1.10 → 0.1.11：0.1.10 已在中央（lastUpdated=20261106144315）
                且**不含**本次 API Key 租户隔离（ApiKey.tenantCode / enforceTenant /
-               UsageLedger.byTenant）。中央件不可撤回 ⇒ 同版本绝不能重发，只能抬号。 -->
-        <revision>0.1.11</revision>
+               UsageLedger.byTenant）。中央件不可撤回 ⇒ 同版本绝不能重发，只能抬号。
+             ⚠ 2026-12-03 抬 0.1.11 → 0.1.12：0.1.11 已在中央且不含本次补齐
+               （凭据白名单语义 / 显式清空 / 运维覆盖层 / 运行时对账 / 分布式限流 /
+               中文感知 token 估算 / 假上游端到端）。同理只能抬号。 -->
+        <revision>0.1.12</revision>
 
         <!-- JDK / 编译：maven.compiler.source=8 / maven.compiler.target=8 /
              project.build.sourceEncoding=UTF-8 三格与父链逐字节相同
@@ -257,6 +260,15 @@
                 <groupId>io.github.yuku123</groupId>
                 <artifactId>z-meta-api</artifactId>
                 <version>${z-meta.version}</version>
+            </dependency>
+
+            <!-- z-cache 客户端 (分布式限流/日计数的实现底座).
+                 父链只管 z-cache-core / z-cache-spring-boot-starter 两条, 没有 client 这一支
+                 ⇒ 这里写成直接条目, 版本沿用父链的 z-cache.version (1.3.7), 不另立一格. -->
+            <dependency>
+                <groupId>io.github.yuku123</groupId>
+                <artifactId>z-cache-client</artifactId>
+                <version>${z-cache.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

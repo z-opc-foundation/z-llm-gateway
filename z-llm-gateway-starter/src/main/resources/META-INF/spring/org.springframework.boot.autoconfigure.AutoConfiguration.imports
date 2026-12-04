@@ -1,1 +1,2 @@
 com.zifang.z.llm.gateway.starter.autoconfig.ZLlmAutoConfiguration
+com.zifang.z.llm.gateway.starter.autoconfig.ZLlmZCacheAutoConfiguration
