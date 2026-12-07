@@ -8,6 +8,7 @@ import com.zifang.z.agent.kernel.llm.provider.GeminiProvider;
 import com.zifang.z.agent.kernel.llm.provider.OpenAIProvider;
 import com.zifang.z.agent.kernel.llm.provider.QwenProvider;
 import com.zifang.z.llm.gateway.api.dto.LlmCredential;
+import com.zifang.z.llm.gateway.api.dto.LlmModelCard;
 import com.zifang.z.llm.gateway.api.dto.Vendor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -118,21 +119,34 @@ public class LlmProviderRegistry {
     private LlmProvider buildProvider(Vendor vendor, LlmCredential cred) {
         String apiKey = cred.getApiKey();
         String baseUrl = cred.getBaseUrl();
+        LlmProvider provider;
         switch (vendor) {
             case OPENAI:
-                return new OpenAIProvider(apiKey, baseUrl);
+                provider = new OpenAIProvider(apiKey, baseUrl);
+                break;
             case ANTHROPIC:
-                return new AnthropicProvider(apiKey, baseUrl);
+                provider = new AnthropicProvider(apiKey, baseUrl);
+                break;
             case DEEPSEEK:
-                return new DeepSeekProvider(apiKey, baseUrl);
+                provider = new DeepSeekProvider(apiKey, baseUrl);
+                break;
             case QWEN:
-                return new QwenProvider(apiKey, baseUrl);
+                provider = new QwenProvider(apiKey, baseUrl);
+                break;
             case DASHSCOPE:
-                return new DashScopeProvider(apiKey, baseUrl);
+                provider = new DashScopeProvider(apiKey, baseUrl);
+                break;
             case GEMINI:
-                return new GeminiProvider(apiKey, baseUrl);
+                provider = new GeminiProvider(apiKey, baseUrl);
+                break;
             default:
                 throw new IllegalArgumentException("Unsupported vendor: " + vendor);
         }
+        // DB 下发了模型目录 ⇒ 目录取代 kernel 静态清单 (裸名可路由 + /v1/models 可广播).
+        List<LlmModelCard> catalog = cred.getModelCatalog();
+        if (catalog != null && !catalog.isEmpty()) {
+            return new CatalogAwareLlmProvider(provider, CatalogAwareLlmProvider.toKernelModels(catalog));
+        }
+        return provider;
     }
 }

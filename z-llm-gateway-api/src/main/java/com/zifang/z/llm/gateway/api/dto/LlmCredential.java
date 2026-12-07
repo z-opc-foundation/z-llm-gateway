@@ -23,6 +23,14 @@ public class LlmCredential {
     /** 该凭据可用模型白名单 (null 表示不限制, 使用 provider 默认全量). */
     private java.util.List<String> allowedModels;
 
+    /**
+     * 模型目录 — 与 allowedModels 同源的模型卡 (展示名 / 上下文 / 能力位).
+     *
+     * <p>非空时 provider 的 {@code listModels} / {@code supportsModel} 以此为准
+     * （DB 是该上游服务什么模型的权威），静态内置目录退位。
+     */
+    private java.util.List<LlmModelCard> modelCatalog;
+
     /** 优先级 (数字越小越优先, 用于多 AK 轮询/兜底). */
     private Integer priority;
 
@@ -70,6 +78,14 @@ public class LlmCredential {
 
     public void setAllowedModels(java.util.List<String> allowedModels) {
         this.allowedModels = allowedModels;
+    }
+
+    public java.util.List<LlmModelCard> getModelCatalog() {
+        return modelCatalog;
+    }
+
+    public void setModelCatalog(java.util.List<LlmModelCard> modelCatalog) {
+        this.modelCatalog = modelCatalog;
     }
 
     public Integer getPriority() {

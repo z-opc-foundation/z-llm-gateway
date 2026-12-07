@@ -88,8 +88,11 @@
                UsageLedger.byTenant）。中央件不可撤回 ⇒ 同版本绝不能重发，只能抬号。
              ⚠ 2026-12-03 抬 0.1.11 → 0.1.12：0.1.11 已在中央且不含本次补齐
                （凭据白名单语义 / 显式清空 / 运维覆盖层 / 运行时对账 / 分布式限流 /
-               中文感知 token 估算 / 假上游端到端）。同理只能抬号。 -->
-        <revision>0.1.12</revision>
+               中文感知 token 估算 / 假上游端到端）。同理只能抬号。
+             ⚠ 2026-12-07 抬 0.1.12 → 0.1.13：0.1.12 已在中央且不含 DB 模型目录驱动
+               （LlmModelCard / CatalogAwareLlmProvider / ManagedCredentialMapper 目录下发），
+               OPC 页面登记的自建模型（裸名）靠它才能被路由与 /v1/models 广播。同理只能抬号。 -->
+        <revision>0.1.13</revision>
 
         <!-- JDK / 编译：maven.compiler.source=8 / maven.compiler.target=8 /
              project.build.sourceEncoding=UTF-8 三格与父链逐字节相同

@@ -1,6 +1,7 @@
 package com.zifang.z.llm.gateway.core.router;
 
 import com.zifang.z.llm.gateway.api.dto.LlmCredential;
+import com.zifang.z.llm.gateway.api.dto.LlmModelCard;
 import com.zifang.z.llm.gateway.api.dto.Vendor;
 import com.zifang.z.llm.gateway.api.exception.GatewayException;
 import com.zifang.z.llm.gateway.core.properties.GatewayProperties;
@@ -125,6 +126,47 @@ public class ModelRouterTest {
         assertTrue("expected namespaced ids",
                 router.availableModels().keySet().stream().allMatch(k -> k.startsWith("openai/")));
         assertTrue(router.availableModels().containsKey("openai/gpt-4o"));
+    }
+
+    // ---- DB 登记的自建模型: modelCatalog 驱动裸名路由与 /v1/models 广播 ----
+
+    /** 模拟 ManagedCredentialMapper 产出: allowedModels 与 modelCatalog 同源. */
+    private static LlmCredential catalogUpstream(String alias, int priority, String... modelCodes) {
+        LlmCredential c = TestFixtures.credential(Vendor.OPENAI, alias, priority);
+        java.util.List<LlmModelCard> catalog = new java.util.ArrayList<>();
+        for (String code : modelCodes) {
+            catalog.add(new LlmModelCard(code, code, 65536L, 8192L,
+                    java.util.Arrays.asList("chat", "stream", "tools")));
+        }
+        c.setModelCatalog(catalog);
+        c.setAllowedModels(new java.util.ArrayList<>(modelCodes.length));
+        for (String code : modelCodes) {
+            c.getAllowedModels().add(code);
+        }
+        return c;
+    }
+
+    /** 裸名 zBiz-Text-35B 是 DB 登记模型: 静态目录不认识, 靠 catalog 包装的 supportsModel 认领. */
+    @Test
+    public void catalogBackedCredentialClaimsBareDbModel() {
+        LlmCredential macmini = catalogUpstream("macmini", 15, "zBiz-Text-35B", "zBiz-Vision-35B");
+        ModelRouter router = routerFor(TestFixtures.properties(macmini));
+
+        ModelRouter.Resolved r = router.resolve("zBiz-Text-35B");
+        assertEquals(Vendor.OPENAI, r.vendor());
+        assertEquals("zBiz-Text-35B", r.bareModel());
+        assertEquals("macmini", r.credentialAlias());
+    }
+
+    /** /v1/models 必须广播 DB 模型 (带 vendor 命名空间), 否则页面之外的工具发现不了它们. */
+    @Test
+    public void availableModelsAdvertisesCatalogEntries() {
+        LlmCredential macmini = catalogUpstream("macmini", 15, "zBiz-Text-35B", "zBiz-Vision-35B");
+        ModelRouter router = routerFor(TestFixtures.properties(macmini));
+
+        assertTrue("应广播 openai/zBiz-Text-35B, 实际: " + router.availableModels().keySet(),
+                router.availableModels().containsKey("openai/zBiz-Text-35B"));
+        assertTrue(router.availableModels().containsKey("openai/zBiz-Vision-35B"));
     }
 
     // ---- 同 vendor 多上游: allowedModels 是唯一的区分手段 ----

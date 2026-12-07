@@ -1,6 +1,7 @@
 package com.zifang.z.llm.gateway.config.service;
 
 import com.zifang.z.llm.gateway.api.dto.LlmCredential;
+import com.zifang.z.llm.gateway.api.dto.LlmModelCard;
 import com.zifang.z.llm.gateway.api.dto.Vendor;
 import com.zifang.z.llm.gateway.config.entity.LlmModel;
 import com.zifang.z.llm.gateway.config.entity.LlmProvider;
@@ -60,6 +61,68 @@ public class ManagedCredentialMapperTest {
         assertEquals(2, c.getAllowedModels().size());
         assertTrue(c.getAllowedModels().contains("deepseek-chat"));
         assertTrue(c.getAllowedModels().contains("deepseek-reasoner"));
+        // 模型卡与白名单同源: enabled 的进, disabled 的不进
+        assertNotNull(c.getModelCatalog());
+        assertEquals(2, c.getModelCatalog().size());
+        assertEquals("deepseek-chat", c.getModelCatalog().get(0).getId());
+    }
+
+    /** 模型卡要带上展示名 / 上下文 / 能力位 (vision/tools 按 DB 标志位映射). */
+    @Test
+    public void modelCardCarriesMetadataAndCapabilities() {
+        List<LlmProvider> providers = List.of(provider("macmini", "openai", 1));
+
+        LlmModel text = model("zBiz-Text-35B", "macmini", 1);
+        text.setModelName("Qwen4-35B-A3B (Mac mini)");
+        text.setModelType("chat");
+        text.setContextWindow(65536);
+        text.setMaxOutputTokens(8192);
+        text.setSupportsFunctionCall(1);
+
+        LlmModel vision = model("zBiz-Vision-35B", "macmini", 1);
+        vision.setModelName("Qwen4-35B-A3B Vision");
+        vision.setModelType("chat");
+        vision.setSupportsVision(1);
+        vision.setSupportsFunctionCall(1);
+
+        LlmModel embedding = model("test-embedding", "macmini", 1);
+        embedding.setModelType("embedding");
+
+        List<LlmCredential> out = ManagedCredentialMapper.toCredentials(providers, Arrays.asList(text, vision, embedding));
+
+        assertEquals(1, out.size());
+        List<LlmModelCard> catalog = out.get(0).getModelCatalog();
+        assertEquals(3, catalog.size());
+
+        LlmModelCard textCard = catalog.get(0);
+        assertEquals("zBiz-Text-35B", textCard.getId());
+        assertEquals("Qwen4-35B-A3B (Mac mini)", textCard.getDisplayName());
+        assertEquals(Long.valueOf(65536L), textCard.getContextWindow());
+        assertEquals(Long.valueOf(8192L), textCard.getMaxOutputTokens());
+        assertTrue(textCard.getCapabilities().contains("chat"));
+        assertTrue(textCard.getCapabilities().contains("stream"));
+        assertTrue(textCard.getCapabilities().contains("tools"));
+        assertTrue("没开视觉就不该有 vision 位", !textCard.getCapabilities().contains("vision"));
+
+        LlmModelCard visionCard = catalog.get(1);
+        assertTrue(visionCard.getCapabilities().contains("vision"));
+        assertTrue(visionCard.getCapabilities().contains("tools"));
+
+        assertTrue("非 chat 型不带 chat/stream 位", catalog.get(2).getCapabilities().isEmpty());
+    }
+
+    /** modelName 缺省时展示名回落 modelCode, 数值缺省时保持 null. */
+    @Test
+    public void modelCardFallsBackWhenMetadataMissing() {
+        List<LlmProvider> providers = List.of(provider("openai-idle", "openai", 1));
+        LlmModel bare = model("some-model", "openai-idle", 1);
+        List<LlmCredential> out = ManagedCredentialMapper.toCredentials(providers, List.of(bare));
+
+        LlmModelCard card = out.get(0).getModelCatalog().get(0);
+        assertEquals("some-model", card.getDisplayName());
+        assertNull(card.getContextWindow());
+        assertNull(card.getMaxOutputTokens());
+        assertTrue("modelType 为空按 chat 处理", card.getCapabilities().contains("chat"));
     }
 
     @Test
