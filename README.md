@@ -15,7 +15,7 @@ Anthropic 的话，网关负责鉴权（自己签发的 ApiKey）、模型路由
 |------|-----|
 | **仓库** | `z-llm-gateway`（LLM Gateway，中心化协议面） |
 | **Maven 坐标** | `io.github.yuku123:z-llm-gateway`（聚合 pom）+ `z-llm-gateway-api` / `z-llm-gateway-core` / `z-llm-gateway-starter` / `z-llm-gateway-config` / `z-llm-gateway-admin` |
-| **当前版本** | `0.1.13`（根 POM `<revision>`，CI-friendly versions + 常开 `flatten-maven-plugin`（`oss` 模式，剥 parent）） |
+| **当前版本** | `0.1.14`（根 POM `<revision>`，CI-friendly versions + 常开 `flatten-maven-plugin`（`oss` 模式，剥 parent）） |
 | **父项目** | `io.github.yuku123:z-boot-parent:1.2.6`（`<relativePath/>` 留空，parent 在 repo1 不在磁盘；2026-09-29 从"无 parent 自包含"迁过来，版本键由 12 格收到 9 格） |
 | **Maven Central** | 已发布并实测（2026-10-24 逐件 ranged GET）：`0.1.9` 的 `z-llm-gateway`（聚合，仅 pom）/ `z-llm-gateway-api` / `z-llm-gateway-core` / `z-llm-gateway-starter` / `z-llm-gateway-config` 全 200；**`z-llm-gateway-admin` 未发**（`0.1.7` / `0.1.8` / `0.1.9` 三版 pom 实测均 404）。`maven-metadata.xml` 的 `latest`/`release` 均为 `0.1.9`。改名前的旧坐标 `z-llm` / `z-llm-api` / `z-llm-core` / `z-llm-starter` / `z-llm-admin` 只到 `0.1.7`（`0.1.8` 起实测 404） |
 | **版本对齐** | 接入面 pin 现在在 `z-boot-parent`（`z-boot-fleet` 文件夹已退役）：`<z-llm.version>0.1.7</z-llm.version>`，**落后本仓 `<revision>0.1.9` 一格**（2026-11-06 已抬到 0.1.10 并发布）——`z-boot-parent` 抬格后本仓这批坐标才会被消费方按 `0.1.7` 解析 |
@@ -87,7 +87,7 @@ Anthropic 的话，网关负责鉴权（自己签发的 ApiKey）、模型路由
 
 ```
 z-llm-gateway/
-├── pom.xml                # 聚合 POM：继承 z-boot-parent:1.2.6，<revision>=0.1.13 单一真源，常开 oss flatten
+├── pom.xml                # 聚合 POM：继承 z-boot-parent:1.2.6，<revision>=0.1.14 单一真源，常开 oss flatten
 ├── LICENSE                # MIT
 ├── z-llm-gateway-api/             # DTO + Vendor 枚举 + GatewayException（只依赖 jackson-annotations，无 Spring）
 ├── z-llm-gateway-core/            # 网关核心：controller / mapper / router / registry / resilience / service / usage / upstream
@@ -96,7 +96,7 @@ z-llm-gateway/
 └── z-llm-gateway-admin/           # 控制面 REST + Thymeleaf 概览页（templates/z-llm-admin/index.html）
 ```
 
-代码体量实测：`src/main/java` 共 109 支（api 20 / core 50 / starter 5 / config 27 / admin 7）；`src/test/java` 的各模块支数**只点名不计数**（api 无测试，config 新建 mapper/auth/落库单测，core / starter / admin 有）—— 本仓 README 自守卫也落在 core 里，写死即漂。
+代码体量实测：`src/main/java` 共 111 支（api 20 / core 52 / starter 5 / config 27 / admin 7）；`src/test/java` 的各模块支数**只点名不计数**（api 无测试，config 新建 mapper/auth/落库单测，core / starter / admin 有）—— 本仓 README 自守卫也落在 core 里，写死即漂。
 
 下面几条差异都是 POM 与发布层面的实测事实（与 z-ctc 那类仓对照着看最容易踩）：
 
@@ -156,7 +156,7 @@ POM 实测到的两条路，本仓不替你选：
 | 入口 | POM 里实际写了什么 | 结论 |
 |------|--------------------|------|
 | `io.github.yuku123:z-llm-gateway-starter` | 由本仓发布，版本随 `<revision>` / fleet 表 | 精确控版的直连口。`z-boot-starter-web` 之类容器**不会**被它带进来，宿主自备 |
-| `io.github.yuku123:z-boot-llm-starter` | 位于 `z-boot/z-boot-integration-starters/`，`<dependencies>` 只有 `z-llm-gateway-starter` 一支且不带 version，版本吃 `z-boot-parent` 自身的 `<z-llm.version>`（现读 **0.1.7**，仍落后本仓 `0.1.13` 一格） | 一行 import 的聚合口，等价于上面，但版本要等 parent 抬格才跟上 |
+| `io.github.yuku123:z-boot-llm-starter` | 位于 `z-boot/z-boot-integration-starters/`，`<dependencies>` 只有 `z-llm-gateway-starter` 一支且不带 version，版本吃 `z-boot-parent` 自身的 `<z-llm.version>`（现读 **0.1.7**，仍落后本仓 `0.1.14` 一格） | 一行 import 的聚合口，等价于上面，但版本要等 parent 抬格才跟上 |
 
 真实消费方是怎么选的（读它们的 POM）：`z-opc/bootstraps/z-opc-main-starter/pom.xml` 在 2026-09-24
 起**绕开** `z-boot-llm-starter`、直引 `z-llm-gateway-starter`，注释写的原因是"聚合那版锁的 z-llm 落后"；
@@ -446,6 +446,15 @@ Asia/Shanghai 自然日滚动（`yyyyMMdd` 桶翻转，无定时任务），沿�
   （`z-llm-gateway-config` 的 `LlmPriceService`，表 `z_llm_gateway_price` 版本化，调价即插新版本行、
   旧行留作调价记录），管理价优先，调价后立即推运行时生效（多实例其它节点经 `/price/sync` 重载）。
   计费命中的标价版本记进调用明细 `price_version` 供调价对账
+- 缓存 token 计价：`promptTokens` 统一为**含缓存总口径**（OpenAI `prompt_tokens` 本就含缓存命中；
+  Anthropic 侧网关折算为 input+cacheRead+cacheWrite；缓存命中/写回是 promptTokens 的子集）。
+  输入价拆两段：未缓存部分走输入价，缓存命中走 `cache-read-per-million`（**未配价 = 免费语义**，
+  不回落输入价——回落会让缓存优化反而更贵），缓存写回走 `cache-write-per-million`
+  （**未配价回落输入价**，写回绝不按 0 计）。明细带 `cache_read_tokens` / `cache_write_tokens`
+- 忙闲分档计价：标价可另配忙时四价（`peak-input/peak-output/peak-cache-read/peak-cache-write`，
+  每百万 token），窗口 `z.llm.peak-window-start` / `peak-window-end`（东八区左闭右开，默认 08:00–22:00）。
+  档位按**落账时刻**（响应结束）解析；全部忙时字段为空 = 该模型不分档；部分为空 = **逐字段回落**
+  实时价（忙时价缺哪档就落回基础价）。明细带 `price_tier`（PEAK / OFF_PEAK）
 - 缺价拒绝（`z.llm.reject-unpriced=true`）：没配价的模型在 prepare 阶段 403（`price_not_configured`），
   不再按 0 成本放行
 - 逐次调用明细（协议 / 凭据 / 用量 / TTFT / 状态 / 尝试次数 / 标价版本）进 `CallRecord`：环形缓冲
@@ -480,7 +489,8 @@ Asia/Shanghai 自然日滚动（`yyyyMMdd` 桶翻转，无定时任务），沿�
 | `retry.backoff-ms` | `200` | 每次重试前基准退避，按尝试次数线性放大 |
 | `retry.cooldown-ms` | `30000` | 凭据冷却时长 |
 | `model-aliases` | `{}` | 请求 model → 内部 `vendor/model` |
-| `pricing` | `{}` | `"vendor/model"` → 单价（每百万 token）：`promptPerMillion` / `completionPerMillion`，可选 `imageInputPerMillion`（图片输入价，缺省按输入价）与 `discount`（售价折扣 (0-1]）；查找顺序为精确 → 裸 model → vendor 前缀 → 后缀匹配。引了 `z-llm-gateway-config` 时 DB 标价（`PriceResolver`）优先于本表 |
+| `pricing` | `{}` | `"vendor/model"` → 单价（每百万 token）：`promptPerMillion` / `completionPerMillion`，可选 `imageInputPerMillion`（图片输入价，缺省按输入价）、`cacheReadPerMillion`（缓存命中价，缺省 = 缓存命中免费）、`cacheWritePerMillion`（缓存写回价，缺省按输入价）、`peakInputPerMillion` / `peakOutputPerMillion` / `peakCacheReadPerMillion` / `peakCacheWritePerMillion`（忙时价，缺哪档回落基础价）与 `discount`（售价折扣 (0-1]）；查找顺序为精确 → 裸 model → vendor 前缀 → 后缀匹配。引了 `z-llm-gateway-config` 时 DB 标价（`PriceResolver`）优先于本表 |
+| `peak-window-start` / `peak-window-end` | `08:00` / `22:00` | 忙时窗口（东八区，左闭右开）；某模型配了忙时价时，落账时刻在窗口内按忙时价计，窗口外按闲时价 |
 | `currency` | `USD` | 只进 `UsageLedger.snapshot()` 的 `currency` 字段；由 `GET /z-llm/admin/usage` 回显 |
 | `relay-multimodal` | `true` | 带图请求是否绕过 provider 直连上游 |
 | `allow-multimodal-downgrade` | `false` | 不允许转发时是否容忍摊平成文本 |
@@ -517,7 +527,7 @@ mvn -B test                          # 全 reactor
 `-am` 不是可省的：不带它时 `z-llm-gateway-api` 会从本地 m2 解析到已发布的旧 jar，新增的 DTO 直接
 `NoClassDefFoundError`。改过 `z-llm-gateway-api` 后要让消费方看到，需要 `mvn install`。
 
-静态计数（`grep @Test` 实测，**不含**本仓 README 自守卫 `ReadmeClaimsTest`；2026-12-02 P0 计量与限额 + P1 价格体系落地后 core 由 191 → 229、admin 由 8 → 13，P2 协议扩展落地后 core 229 → 240，凭据白名单语义/显式清空/运维覆盖层/运行时对账/分布式限流/中文感知 token 估算/假上游端到端补齐后 core 240 → 275，DB 模型目录驱动（CatalogAwareLlmProvider + 目录型路由）落地后 core 275 → 282）：`z-llm-gateway-core` 282 个测试方法、`z-llm-gateway-starter` 2、`z-llm-gateway-admin` 13。
+静态计数（`grep @Test` 实测，**不含**本仓 README 自守卫 `ReadmeClaimsTest`；2026-12-02 P0 计量与限额 + P1 价格体系落地后 core 由 191 → 229、admin 由 8 → 13，P2 协议扩展落地后 core 229 → 240，凭据白名单语义/显式清空/运维覆盖层/运行时对账/分布式限流/中文感知 token 估算/假上游端到端补齐后 core 240 → 275，DB 模型目录驱动（CatalogAwareLlmProvider + 目录型路由）落地后 core 275 → 282，缓存 token 计价 + 忙闲分档落地后 core 282 → 307）：`z-llm-gateway-core` 307 个测试方法、`z-llm-gateway-starter` 2、`z-llm-gateway-admin` 13。
 下表是同日全 reactor 跑通的 surefire 读数——两个数一个是静态计数、一个是运行汇总，
 口径不同，不要互相校正（`ProviderInvokerBudgetTest` 的 6 个方法与静态计数一致，
 差额来自 `@ParameterizedTest` 一类不由 `@Test` 计数的用法）：

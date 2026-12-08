@@ -82,21 +82,43 @@ public class LlmPriceService {
                                        Double imageInputPerMillion,
                                        Double discount,
                                        String remark) {
+        LlmGatewayPrice row = new LlmGatewayPrice();
+        row.setModelKey(modelKey);
+        row.setPromptPerMillion(promptPerMillion);
+        row.setCompletionPerMillion(completionPerMillion);
+        row.setImageInputPerMillion(imageInputPerMillion);
+        row.setDiscount(discount);
+        row.setRemark(remark);
+        return changePrice(row);
+    }
+
+    /**
+     * 调价 (全字段): 旧生效价置 superseded, 插入新版本并立即推运行时.
+     *
+     * @throws IllegalArgumentException modelKey 为空 / 任一价格为负 / 折扣超出 (0,1]
+     */
+    public LlmGatewayPrice changePrice(LlmGatewayPrice row) {
         if (priceMapper == null) {
             throw new IllegalStateException("price mapper not available (no datasource)");
         }
-        String key = modelKey == null ? null : modelKey.trim();
+        String key = row.getModelKey() == null ? null : row.getModelKey().trim();
         if (key == null || key.isEmpty()) {
             throw new IllegalArgumentException("modelKey is required");
         }
-        if (promptPerMillion == null || completionPerMillion == null
-                || promptPerMillion < 0 || completionPerMillion < 0) {
+        if (row.getPromptPerMillion() == null || row.getCompletionPerMillion() == null
+                || row.getPromptPerMillion() < 0 || row.getCompletionPerMillion() < 0) {
             throw new IllegalArgumentException("promptPerMillion / completionPerMillion must be non-negative");
         }
-        if (imageInputPerMillion != null && imageInputPerMillion < 0) {
-            throw new IllegalArgumentException("imageInputPerMillion must be non-negative");
+        Double[] prices = { row.getImageInputPerMillion(), row.getCacheReadPerMillion(),
+                row.getCacheWritePerMillion(), row.getPeakInputPerMillion(),
+                row.getPeakOutputPerMillion(), row.getPeakCacheReadPerMillion(),
+                row.getPeakCacheWritePerMillion() };
+        for (Double v : prices) {
+            if (v != null && v < 0) {
+                throw new IllegalArgumentException("prices must be non-negative");
+            }
         }
-        if (discount != null && (discount <= 0 || discount > 1)) {
+        if (row.getDiscount() != null && (row.getDiscount() <= 0 || row.getDiscount() > 1)) {
             throw new IllegalArgumentException("discount must be in (0, 1]");
         }
         LocalDateTime now = LocalDateTime.now();
@@ -107,20 +129,16 @@ public class LlmPriceService {
             old.setGmtModified(now);
             priceMapper.updateById(old);
         }
-        LlmGatewayPrice row = new LlmGatewayPrice();
         row.setModelKey(key);
-        row.setPromptPerMillion(promptPerMillion);
-        row.setCompletionPerMillion(completionPerMillion);
-        row.setImageInputPerMillion(imageInputPerMillion);
-        row.setDiscount(discount);
         row.setStatus(LlmGatewayPrice.STATUS_ACTIVE);
-        row.setRemark(remark);
         row.setGmtCreate(now);
         row.setGmtModified(now);
         priceMapper.insert(row);
         pushCurrentToRuntime();
-        log.info("price changed: {} -> v{} (prompt={}, completion={}, image={}, discount={})",
-                key, row.getId(), promptPerMillion, completionPerMillion, imageInputPerMillion, discount);
+        log.info("price changed: {} -> v{} (prompt={}, completion={}, image={}, cacheRead={}, cacheWrite={}, discount={})",
+                key, row.getId(), row.getPromptPerMillion(), row.getCompletionPerMillion(),
+                row.getImageInputPerMillion(), row.getCacheReadPerMillion(),
+                row.getCacheWritePerMillion(), row.getDiscount());
         return row;
     }
 
@@ -139,6 +157,12 @@ public class LlmPriceService {
                     row.getPromptPerMillion() == null ? 0d : row.getPromptPerMillion(),
                     row.getCompletionPerMillion() == null ? 0d : row.getCompletionPerMillion(),
                     row.getImageInputPerMillion(),
+                    row.getCacheReadPerMillion(),
+                    row.getCacheWritePerMillion(),
+                    row.getPeakInputPerMillion(),
+                    row.getPeakOutputPerMillion(),
+                    row.getPeakCacheReadPerMillion(),
+                    row.getPeakCacheWritePerMillion(),
                     row.getDiscount(),
                     row.getId() == null ? 0L : row.getId()));
         }

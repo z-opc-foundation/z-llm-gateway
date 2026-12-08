@@ -162,6 +162,8 @@ public class AnthropicController {
                 delta.put("stop_sequence", null);
                 md.put("delta", delta);
                 Map<String, Object> usage = new LinkedHashMap<>();
+                usage.put("cache_read_input_tokens", 0);
+                usage.put("cache_creation_input_tokens", 0);
                 usage.put("output_tokens", outputTokens[0]);
                 md.put("usage", usage);
                 writeAnthropicEvent(writer, "message_delta", md);
@@ -334,6 +336,8 @@ public class AnthropicController {
         Map<String, Object> usage = new LinkedHashMap<>();
         long in = inputTokens;
         long out = 0L;
+        long cacheRead = 0L;
+        long cacheWrite = 0L;
         if (resp.getUsage() != null) {
             if (resp.getUsage().getPromptTokens() != null) {
                 in = resp.getUsage().getPromptTokens();
@@ -341,8 +345,18 @@ public class AnthropicController {
             if (resp.getUsage().getCompletionTokens() != null) {
                 out = resp.getUsage().getCompletionTokens();
             }
+            if (resp.getUsage().getCachedTokens() != null) {
+                cacheRead = resp.getUsage().getCachedTokens();
+            }
+            if (resp.getUsage().getCacheWriteTokens() != null) {
+                cacheWrite = resp.getUsage().getCacheWriteTokens();
+            }
         }
-        usage.put("input_tokens", in);
+        // 统一层 promptTokens 是含缓存总口径; Anthropic 协议要求 input_tokens 不含缓存,
+        // 缓存命中/写回单列 — 这里按协议拆回去.
+        usage.put("input_tokens", Math.max(0L, in - cacheRead - cacheWrite));
+        usage.put("cache_read_input_tokens", cacheRead);
+        usage.put("cache_creation_input_tokens", cacheWrite);
         usage.put("output_tokens", out);
         root.put("usage", usage);
         return root;

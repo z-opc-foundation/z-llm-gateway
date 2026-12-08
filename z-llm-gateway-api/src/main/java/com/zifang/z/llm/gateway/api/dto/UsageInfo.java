@@ -27,6 +27,9 @@ public class UsageInfo {
     /** prompt 侧缓存命中 token (Anthropic / OpenAI 部分模型). */
     private Integer cachedTokens;
 
+    /** prompt 侧缓存写回 token (Anthropic cache_creation_input_tokens; OpenAI 系自动缓存不单列, 恒空). */
+    private Integer cacheWriteTokens;
+
     /** 思考/推理 token (o1 / claude thinking). */
     private Integer reasoningTokens;
 
@@ -73,6 +76,14 @@ public class UsageInfo {
 
     public void setCachedTokens(Integer cachedTokens) {
         this.cachedTokens = cachedTokens;
+    }
+
+    public Integer getCacheWriteTokens() {
+        return cacheWriteTokens;
+    }
+
+    public void setCacheWriteTokens(Integer cacheWriteTokens) {
+        this.cacheWriteTokens = cacheWriteTokens;
     }
 
     public Integer getReasoningTokens() {

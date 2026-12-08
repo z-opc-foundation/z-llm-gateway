@@ -587,26 +587,49 @@ public class MultimodalChatRelay {
         if (out.getObject() == null) {
             out.setObject("chat.completion");
         }
+        JsonCursor u = raw.path("usage");
+        if (out.getUsage() != null && u.isObject()) {
+            long cached = u.path("prompt_tokens_details").path("cached_tokens").asLong(0L);
+            if (cached > 0) {
+                out.getUsage().setCachedTokens((int) Math.min(Integer.MAX_VALUE, cached));
+            }
+        }
         return out;
     }
 
     UnifiedStreamChunk toChunk(String payload, ModelRouter.Resolved resolved) {
+        UnifiedStreamChunk chunk;
         try {
-            UnifiedStreamChunk chunk = JsonUtil.fromJson(payload, UnifiedStreamChunk.class);
-            chunk.setModel(ModelNames.external(chunk.getModel(), resolved));
-            return chunk;
+            chunk = JsonUtil.fromJson(payload, UnifiedStreamChunk.class);
         } catch (Exception e) {
             throw GatewayException.upstreamFailed(
                     "relay produced a non-JSON stream frame: " + payload, e);
         }
+        chunk.setModel(ModelNames.external(chunk.getModel(), resolved));
+        JsonCursor u;
+        try {
+            u = JsonCursor.of(JsonUtil.parse(payload)).path("usage");
+        } catch (Exception e) {
+            return chunk;
+        }
+        if (chunk.getUsage() != null && u.isObject()) {
+            long cached = u.path("prompt_tokens_details").path("cached_tokens").asLong(0L);
+            if (cached > 0) {
+                chunk.getUsage().setCachedTokens((int) Math.min(Integer.MAX_VALUE, cached));
+            }
+        }
+        return chunk;
     }
 
     /** Anthropic 的增量帧不带 id/model/usage, 只在 message_start 出现一次, 因此要跨帧记状态. */
     private static final class AnthropicStreamState {
         private String id;
         private String model;
+        /** input_tokens 口径 (不含缓存). */
         private long prompt;
         private long completion;
+        private long cacheRead;
+        private long cacheWrite;
     }
 
     UnifiedResponse toAnthropicResponse(JsonCursor raw, ModelRouter.Resolved resolved) {
@@ -652,8 +675,11 @@ public class MultimodalChatRelay {
         out.setChoices(choices);
         JsonCursor usage = raw.path("usage");
         if (usage.isObject()) {
-            out.setUsage(usageInfo(usage.path("input_tokens").asLong(0L),
-                    usage.path("output_tokens").asLong(0L)));
+            long in = usage.path("input_tokens").asLong(0L);
+            long outTokens = usage.path("output_tokens").asLong(0L);
+            long cr = usage.path("cache_read_input_tokens").asLong(0L);
+            long cw = usage.path("cache_creation_input_tokens").asLong(0L);
+            out.setUsage(usageInfo(in + cr + cw, outTokens, cr, cw));
         }
         return out;
     }
@@ -697,8 +723,10 @@ public class MultimodalChatRelay {
             UnifiedStreamChunk chunk = newAnthropicChunk(state, resolved);
             chunk.getChoices().get(0)
                     .setFinishReason(anthropicFinish(str(root.path("delta"), "stop_reason")));
-            if (state.prompt > 0 || state.completion > 0) {
-                chunk.setUsage(usageInfo(state.prompt, state.completion));
+            if (state.prompt > 0 || state.completion > 0
+                    || state.cacheRead > 0 || state.cacheWrite > 0) {
+                chunk.setUsage(usageInfo(state.prompt + state.cacheRead + state.cacheWrite,
+                        state.completion, state.cacheRead, state.cacheWrite));
             }
             return chunk;
         }
@@ -731,19 +759,35 @@ public class MultimodalChatRelay {
         if (usage.isObject()) {
             long in = usage.path("input_tokens").asLong(0L);
             long out = usage.path("output_tokens").asLong(0L);
+            long cr = usage.path("cache_read_input_tokens").asLong(0L);
+            long cw = usage.path("cache_creation_input_tokens").asLong(0L);
             if (in > 0) {
                 state.prompt = in;
             }
             if (out > 0) {
                 state.completion = out;
             }
+            if (cr > 0) {
+                state.cacheRead = cr;
+            }
+            if (cw > 0) {
+                state.cacheWrite = cw;
+            }
         }
     }
 
     private static UsageInfo usageInfo(long prompt, long completion) {
-        return new UsageInfo((int) Math.min(Integer.MAX_VALUE, prompt),
+        return usageInfo(prompt, completion, 0L, 0L);
+    }
+
+    /** prompt 为含缓存总口径; cacheRead / cacheWrite 是它的子集. */
+    private static UsageInfo usageInfo(long prompt, long completion, long cacheRead, long cacheWrite) {
+        UsageInfo ui = new UsageInfo((int) Math.min(Integer.MAX_VALUE, prompt),
                 (int) Math.min(Integer.MAX_VALUE, completion),
                 (int) Math.min(Integer.MAX_VALUE, prompt + completion));
+        ui.setCachedTokens((int) Math.min(Integer.MAX_VALUE, cacheRead));
+        ui.setCacheWriteTokens((int) Math.min(Integer.MAX_VALUE, cacheWrite));
+        return ui;
     }
 
     /** Anthropic 的 stop_reason 翻成 OpenAI 形状的 finish_reason — 网关内部只认后者. */
@@ -774,8 +818,11 @@ public class MultimodalChatRelay {
         long prompt = usage == null || usage.getPromptTokens() == null ? 0L : usage.getPromptTokens();
         long completion = usage == null || usage.getCompletionTokens() == null ? 0L
                 : usage.getCompletionTokens();
+        long cacheRead = usage == null || usage.getCachedTokens() == null ? 0L : usage.getCachedTokens();
+        long cacheWrite = usage == null || usage.getCacheWriteTokens() == null ? 0L
+                : usage.getCacheWriteTokens();
         UsageLedger.Record rec = usageLedger.record(key, resolved.vendor(), resolved.bareModel(),
-                prompt, completion, imageTokens);
+                prompt, completion, cacheRead, cacheWrite, imageTokens);
         if (rateLimiter != null && key != null) {
             rateLimiter.recordTokenUsage(key, prompt + completion);
         }

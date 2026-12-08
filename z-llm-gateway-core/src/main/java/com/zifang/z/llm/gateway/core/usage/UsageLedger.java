@@ -6,6 +6,7 @@ import com.zifang.z.llm.gateway.core.properties.GatewayProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,22 +34,35 @@ public class UsageLedger {
         private final String model;
         private final long promptTokens;
         private final long completionTokens;
+        private final long cacheReadTokens;
+        private final long cacheWriteTokens;
         private final double cost;
         private final boolean estimated;
         private final long priceVersion;
+        /** 计费档位: PEAK / OFF_PEAK / null (未分档或未配价). */
+        private final String priceTier;
 
         public Record(String model, long promptTokens, long completionTokens, double cost, boolean estimated) {
-            this(model, promptTokens, completionTokens, cost, estimated, 0L);
+            this(model, promptTokens, completionTokens, 0L, 0L, cost, estimated, 0L, null);
         }
 
         public Record(String model, long promptTokens, long completionTokens, double cost,
                       boolean estimated, long priceVersion) {
+            this(model, promptTokens, completionTokens, 0L, 0L, cost, estimated, priceVersion, null);
+        }
+
+        public Record(String model, long promptTokens, long completionTokens,
+                      long cacheReadTokens, long cacheWriteTokens,
+                      double cost, boolean estimated, long priceVersion, String priceTier) {
             this.model = model;
             this.promptTokens = promptTokens;
             this.completionTokens = completionTokens;
+            this.cacheReadTokens = cacheReadTokens;
+            this.cacheWriteTokens = cacheWriteTokens;
             this.cost = cost;
             this.estimated = estimated;
             this.priceVersion = priceVersion;
+            this.priceTier = priceTier;
         }
 
         public String model() {
@@ -75,12 +89,30 @@ public class UsageLedger {
         public long priceVersion() {
             return priceVersion;
         }
+
+        /** 缓存命中 token (promptTokens 的子集). */
+        public long cacheReadTokens() {
+            return cacheReadTokens;
+        }
+
+        /** 缓存写回 token (promptTokens 的子集). */
+        public long cacheWriteTokens() {
+            return cacheWriteTokens;
+        }
+
+        /** 计费档位 (PriceTier.dbValue()); null = 未分档或未配价. */
+        public String priceTier() {
+            return priceTier;
+        }
     }
 
     private static final class Bucket {
         final AtomicLong requests = new AtomicLong();
         final AtomicLong promptTokens = new AtomicLong();
         final AtomicLong completionTokens = new AtomicLong();
+        final AtomicLong cacheReadTokens = new AtomicLong();
+        final AtomicLong cacheWriteTokens = new AtomicLong();
+        final AtomicLong peakRequests = new AtomicLong();
         final AtomicLong failures = new AtomicLong();
         final AtomicLong unpriced = new AtomicLong();
         final DoubleAdder cost = new DoubleAdder();
@@ -108,45 +140,78 @@ public class UsageLedger {
 
     public Record record(ApiKey key, Vendor vendor, String bareModel,
                          long promptTokens, long completionTokens) {
-        return record(key, vendor, bareModel, promptTokens, completionTokens, 0L);
+        return record(key, vendor, bareModel, promptTokens, completionTokens, 0L, 0L, 0L);
     }
 
     /**
-     * 记账 (含图片输入拆分).
-     *
-     * <p>{@code imageTokens} 是 promptTokens 的子集 — 上游 usage 不单列图片 token,
-     * 网关按"张数 × 估算值"拆出, 这部分走图片输入价, 其余 prompt 走输入价;
-     * 未单列图片价时全部按 prompt 价计 (与拆分前等价). 超出 promptTokens 时按其封顶.
+     * 记账 (含图片输入拆分, 缓存按 0 计).
      */
     public Record record(ApiKey key, Vendor vendor, String bareModel,
                          long promptTokens, long completionTokens, long imageTokens) {
+        return record(key, vendor, bareModel, promptTokens, completionTokens, 0L, 0L, imageTokens);
+    }
+
+    /**
+     * 记账 (含图片输入与缓存拆分).
+     *
+     * <p>{@code promptTokens} 是含缓存的总口径: cacheRead / cacheWrite 是它的子集
+     * (OpenAI prompt_tokens 含缓存命中; Anthropic 侧网关已折算为 input+cacheRead+cacheWrite).
+     * 成本公式: 未缓存 prompt 走输入价, 缓存命中走缓存命中价 (未配价按免费计),
+     * 缓存写回走缓存写回价 (未配价回落输入价, 绝不按 0 计), 图片输入拆出走图片价.
+     *
+     * <p>档位在落账时刻 (响应结束) 解析: 该模型配了忙时价且时刻落在配置窗口内按忙时价,
+     * 窗口外按闲时价, 未分档按原价. {@code imageTokens} 超出剩余 prompt 时封顶.
+     */
+    public Record record(ApiKey key, Vendor vendor, String bareModel,
+                         long promptTokens, long completionTokens,
+                         long cacheReadTokens, long cacheWriteTokens, long imageTokens) {
         long p = Math.max(0L, promptTokens);
         long c = Math.max(0L, completionTokens);
-        long img = Math.min(Math.max(0L, imageTokens), p);
+        long cr = Math.min(Math.max(0L, cacheReadTokens), p);
+        long cw = Math.min(Math.max(0L, cacheWriteTokens), Math.max(0L, p - cr));
+        long imgRaw = Math.max(0L, imageTokens);
         String canonical = vendor == null ? String.valueOf(bareModel) : vendor.code() + "/" + bareModel;
         ResolvedPrice price = priceOf(vendor, bareModel);
+        PriceTier tier = PriceTier.NONE;
         double cost = 0d;
         boolean unpriced = price == null;
         long version = -1L;
         if (price != null) {
-            version = price.version();
-            long plainPrompt = p - img;
-            cost = (plainPrompt / 1_000_000d * price.effectivePromptPerMillion()
-                    + img / 1_000_000d * price.effectiveImagePerMillion()
-                    + c / 1_000_000d * price.effectiveCompletionPerMillion());
+            tier = resolveTier(price);
+            ResolvedPrice pv = price.tierView(tier);
+            version = pv.version();
+            long afterCache = Math.max(0L, p - cr - cw);
+            long img = Math.min(imgRaw, afterCache);
+            long plain = afterCache - img;
+            Double cacheReadPrice = pv.effectiveCacheReadPerMillion();
+            cost = (plain / 1_000_000d * pv.effectivePromptPerMillion()
+                    + img / 1_000_000d * pv.effectiveImagePerMillion()
+                    + cr / 1_000_000d * (cacheReadPrice == null ? 0d : cacheReadPrice)
+                    + cw / 1_000_000d * pv.effectiveCacheWritePerMillion()
+                    + c / 1_000_000d * pv.effectiveCompletionPerMillion());
         }
-        Record rec = new Record(canonical, p, c, cost, unpriced, version);
+        Record rec = new Record(canonical, p, c, cr, cw, cost, unpriced, version, tier.dbValue());
         if (key == null || key.getId() == null) {
             return rec;
         }
+        boolean peak = tier == PriceTier.PEAK;
         Bucket b = bucket(byKey, key.getId());
-        accumulate(b, p, c, cost, unpriced);
-        accumulate(bucket(byKeyModel, key.getId() + "|" + canonical), p, c, cost, unpriced);
+        accumulate(b, p, c, cr, cw, cost, unpriced, peak);
+        accumulate(bucket(byKeyModel, key.getId() + "|" + canonical), p, c, cr, cw, cost, unpriced, peak);
         String tc = key.getTenantCode();
         if (tc != null && !tc.isEmpty()) {
-            accumulate(bucket(byTenant, tc), p, c, cost, unpriced);
+            accumulate(bucket(byTenant, tc), p, c, cr, cw, cost, unpriced, peak);
         }
         return rec;
+    }
+
+    /** 档位解析: 只对配了忙时价的模型生效, 落账时刻在忙时窗口内为 PEAK. */
+    private PriceTier resolveTier(ResolvedPrice price) {
+        if (!price.isTiered()) {
+            return PriceTier.NONE;
+        }
+        PeakWindow window = new PeakWindow(properties.getPeakWindowStart(), properties.getPeakWindowEnd());
+        return window.isPeak(Instant.now()) ? PriceTier.PEAK : PriceTier.OFF_PEAK;
     }
 
     public void recordFailure(ApiKey key) {
@@ -241,6 +306,9 @@ public class UsageLedger {
         m.put("requests", b.requests.get());
         m.put("promptTokens", b.promptTokens.get());
         m.put("completionTokens", b.completionTokens.get());
+        m.put("cacheReadTokens", b.cacheReadTokens.get());
+        m.put("cacheWriteTokens", b.cacheWriteTokens.get());
+        m.put("peakRequests", b.peakRequests.get());
         m.put("failures", b.failures.get());
         m.put("unpricedRequests", b.unpriced.get());
         m.put("cost", Math.round(b.cost.sum() * 1e8) / 1e8);
@@ -248,10 +316,16 @@ public class UsageLedger {
         return m;
     }
 
-    private static void accumulate(Bucket b, long p, long c, double cost, boolean unpriced) {
+    private static void accumulate(Bucket b, long p, long c, long cr, long cw,
+                                   double cost, boolean unpriced, boolean peak) {
         b.requests.incrementAndGet();
         b.promptTokens.addAndGet(p);
         b.completionTokens.addAndGet(c);
+        b.cacheReadTokens.addAndGet(cr);
+        b.cacheWriteTokens.addAndGet(cw);
+        if (peak) {
+            b.peakRequests.incrementAndGet();
+        }
         b.cost.add(cost);
         b.lastSeenMs = System.currentTimeMillis();
         if (unpriced) {
@@ -294,7 +368,11 @@ public class UsageLedger {
             return null;
         }
         return new ResolvedPrice(p.getPromptPerMillion(), p.getCompletionPerMillion(),
-                p.getImageInputPerMillion(), p.getDiscount(), 0L);
+                p.getImageInputPerMillion(),
+                p.getCacheReadPerMillion(), p.getCacheWritePerMillion(),
+                p.getPeakInputPerMillion(), p.getPeakOutputPerMillion(),
+                p.getPeakCacheReadPerMillion(), p.getPeakCacheWritePerMillion(),
+                p.getDiscount(), 0L);
     }
 
     /** 静态配置价的四段匹配链: 精确 "vendor/model" → 裸名 → vendor 默认 → 后缀. */

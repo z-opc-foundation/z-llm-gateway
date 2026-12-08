@@ -74,6 +74,18 @@ public class LlmGatewayUsageRecord {
     @BizField(name = "priceVersion", type = BizField.FieldType.INTEGER)
     private Long priceVersion;
 
+    /** 缓存命中 token (promptTokens 的子集). */
+    @BizField(name = "cacheReadTokens", type = BizField.FieldType.INTEGER)
+    private Long cacheReadTokens;
+
+    /** 缓存写回 token (promptTokens 的子集). */
+    @BizField(name = "cacheWriteTokens", type = BizField.FieldType.INTEGER)
+    private Long cacheWriteTokens;
+
+    /** 计费档位: PEAK / OFF_PEAK; null = 未分档或未配价. */
+    @BizField(name = "priceTier", type = BizField.FieldType.STRING)
+    private String priceTier;
+
     /** success / failed. */
     @BizField(name = "status", type = BizField.FieldType.STRING)
     private String status;
@@ -228,6 +240,30 @@ public class LlmGatewayUsageRecord {
 
     public void setPriceVersion(Long priceVersion) {
         this.priceVersion = priceVersion;
+    }
+
+    public Long getCacheReadTokens() {
+        return cacheReadTokens;
+    }
+
+    public void setCacheReadTokens(Long cacheReadTokens) {
+        this.cacheReadTokens = cacheReadTokens;
+    }
+
+    public Long getCacheWriteTokens() {
+        return cacheWriteTokens;
+    }
+
+    public void setCacheWriteTokens(Long cacheWriteTokens) {
+        this.cacheWriteTokens = cacheWriteTokens;
+    }
+
+    public String getPriceTier() {
+        return priceTier;
+    }
+
+    public void setPriceTier(String priceTier) {
+        this.priceTier = priceTier;
     }
 
     public String getStatus() {

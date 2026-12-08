@@ -329,7 +329,7 @@ public class ChatGatewayService {
             final AtomicBoolean emitted = new AtomicBoolean(false);
             /** 上游是否已给 finish_reason (只作信号, 不作收尾判据 —— 计量块还在后面). */
             final AtomicBoolean sawFinishReason = new AtomicBoolean(false);
-            final long[] usage = new long[3]; // prompt, completion, seen(flag)
+            final long[] usage = new long[5]; // prompt, completion, seen(flag), cacheRead, cacheWrite
             final String[] modelName = new String[1];
             final int[] chunkCount = new int[1];
 
@@ -368,6 +368,8 @@ public class ChatGatewayService {
                                     usage[0] = tu.getPromptTokens();
                                     usage[1] = tu.getCompletionTokens();
                                     usage[2] = 1L;
+                                    usage[3] = tu.getCacheReadTokens();
+                                    usage[4] = tu.getCacheWriteTokens();
                                 }
                                 if (chunk.getModel() != null) {
                                     modelName[0] = chunk.getModel();
@@ -446,11 +448,14 @@ public class ChatGatewayService {
 
             finish.run();
 
-            UsageInfo seen = usage[2] == 1L
-                    ? new UsageInfo((int) Math.min(Integer.MAX_VALUE, usage[0]),
-                            (int) Math.min(Integer.MAX_VALUE, usage[1]),
-                            (int) Math.min(Integer.MAX_VALUE, usage[0] + usage[1]))
-                    : null;
+            UsageInfo seen = null;
+            if (usage[2] == 1L) {
+                seen = new UsageInfo((int) Math.min(Integer.MAX_VALUE, usage[0]),
+                        (int) Math.min(Integer.MAX_VALUE, usage[1]),
+                        (int) Math.min(Integer.MAX_VALUE, usage[0] + usage[1]));
+                seen.setCachedTokens((int) Math.min(Integer.MAX_VALUE, usage[3]));
+                seen.setCacheWriteTokens((int) Math.min(Integer.MAX_VALUE, usage[4]));
+            }
             UsageLedger.Record rec = settle(key, vendor, resolved.bareModel(), seen);
             recordCall(baseRecord(requestId, startedAtMs, key, requestedModel, resolved)
                     .setDurationMs(elapsedMs(startNs))
@@ -555,7 +560,10 @@ public class ChatGatewayService {
     private UsageLedger.Record settle(ApiKey key, Vendor vendor, String bareModel, UsageInfo u) {
         long prompt = u == null || u.getPromptTokens() == null ? 0L : u.getPromptTokens();
         long completion = u == null || u.getCompletionTokens() == null ? 0L : u.getCompletionTokens();
-        UsageLedger.Record rec = usageLedger.record(key, vendor, bareModel, prompt, completion);
+        long cacheRead = u == null || u.getCachedTokens() == null ? 0L : u.getCachedTokens();
+        long cacheWrite = u == null || u.getCacheWriteTokens() == null ? 0L : u.getCacheWriteTokens();
+        UsageLedger.Record rec = usageLedger.record(key, vendor, bareModel,
+                prompt, completion, cacheRead, cacheWrite, 0L);
         if (rateLimiter != null && key != null) {
             rateLimiter.recordTokenUsage(key, prompt + completion);
         }
@@ -758,10 +766,13 @@ public class ChatGatewayService {
         out.setChoices(choices);
         TokenUsage u = r.getUsage();
         if (u != null) {
-            out.setUsage(new UsageInfo(
+            UsageInfo ui = new UsageInfo(
                     safeInt(u.getPromptTokens()),
                     safeInt(u.getCompletionTokens()),
-                    safeInt(u.getTotalTokens())));
+                    safeInt(u.getTotalTokens()));
+            ui.setCachedTokens(safeInt(u.getCacheReadTokens()));
+            ui.setCacheWriteTokens(safeInt(u.getCacheWriteTokens()));
+            out.setUsage(ui);
         }
         return out;
     }
@@ -800,9 +811,12 @@ public class ChatGatewayService {
         TokenUsage cu = c.getUsage();
         if (cu != null) {
             // 上游在末片回 usage 时必须透传给客户端, 否则流式调用对外永远没有用量.
-            chunk.setUsage(new UsageInfo(safeInt(cu.getPromptTokens()),
+            UsageInfo ui = new UsageInfo(safeInt(cu.getPromptTokens()),
                     safeInt(cu.getCompletionTokens()),
-                    safeInt(cu.getTotalTokens())));
+                    safeInt(cu.getTotalTokens()));
+            ui.setCachedTokens(safeInt(cu.getCacheReadTokens()));
+            ui.setCacheWriteTokens(safeInt(cu.getCacheWriteTokens()));
+            chunk.setUsage(ui);
         }
         return chunk;
     }

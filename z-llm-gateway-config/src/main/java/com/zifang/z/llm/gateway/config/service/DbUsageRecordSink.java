@@ -155,6 +155,9 @@ public class DbUsageRecordSink implements CallRecordListener {
         e.setCost(r.getCost());
         e.setUnpriced(r.isUnpriced() ? 1 : 0);
         e.setPriceVersion(r.getPriceVersion());
+        e.setCacheReadTokens(r.getCacheReadTokens());
+        e.setCacheWriteTokens(r.getCacheWriteTokens());
+        e.setPriceTier(r.getPriceTier());
         e.setStatus(r.getStatus());
         e.setErrorCode(r.getErrorCode());
         e.setHttpStatus(r.getHttpStatus());

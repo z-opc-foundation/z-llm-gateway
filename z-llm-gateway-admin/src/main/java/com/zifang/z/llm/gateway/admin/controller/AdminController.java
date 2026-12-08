@@ -338,6 +338,9 @@ public class AdminController {
         m.put("totalTokens", r.getTotalTokens());
         m.put("cost", r.getCost());
         m.put("unpriced", r.isUnpriced());
+        m.put("cacheReadTokens", r.getCacheReadTokens());
+        m.put("cacheWriteTokens", r.getCacheWriteTokens());
+        m.put("priceTier", r.getPriceTier());
         m.put("status", r.getStatus());
         m.put("errorCode", r.getErrorCode());
         m.put("httpStatus", r.getHttpStatus());

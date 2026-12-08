@@ -105,6 +105,14 @@ public class GatewayProperties {
     @NestedConfigurationProperty
     private Map<String, Price> pricing = new LinkedHashMap<>();
 
+    /**
+     * 忙时窗口开始 (东八区, 含), 默认 08:00. 该模型配了忙时价时, 落账时刻落在本窗口内按忙时价计.
+     */
+    private java.time.LocalTime peakWindowStart = java.time.LocalTime.of(8, 0);
+
+    /** 忙时窗口结束 (东八区, 不含), 默认 22:00. */
+    private java.time.LocalTime peakWindowEnd = java.time.LocalTime.of(22, 0);
+
     /** 计费币种标记, 仅用于 /usage 接口回显. */
     private String currency = "USD";
 
@@ -245,6 +253,18 @@ public class GatewayProperties {
         private double completionPerMillion;
         /** 图片输入价 (每百万 token); null = 按 prompt 价计. */
         private Double imageInputPerMillion;
+        /** 缓存命中价 (每百万 token); null = 缓存命中部分免费 (配了才计). */
+        private Double cacheReadPerMillion;
+        /** 缓存写回价 (每百万 token); null = 回落输入价 (缓存写入绝不按 0 计). */
+        private Double cacheWritePerMillion;
+        /** 忙时输入价; null = 该模型输入不分档 (回落实时价). */
+        private Double peakInputPerMillion;
+        /** 忙时输出价; null = 回落实时输出价. */
+        private Double peakOutputPerMillion;
+        /** 忙时缓存命中价; null = 回落实时缓存命中价. */
+        private Double peakCacheReadPerMillion;
+        /** 忙时缓存写回价; null = 回落实时缓存写回价. */
+        private Double peakCacheWritePerMillion;
         /** 售价折扣 (0-1], 标价 × 折扣 = 实收; null = 无折扣. */
         private Double discount;
 
@@ -280,7 +300,55 @@ public class GatewayProperties {
             this.imageInputPerMillion = imageInputPerMillion;
         }
 
-        public Double getDiscount() {
+        public Double getCacheReadPerMillion() {
+        return cacheReadPerMillion;
+    }
+
+    public void setCacheReadPerMillion(Double cacheReadPerMillion) {
+        this.cacheReadPerMillion = cacheReadPerMillion;
+    }
+
+    public Double getCacheWritePerMillion() {
+        return cacheWritePerMillion;
+    }
+
+    public void setCacheWritePerMillion(Double cacheWritePerMillion) {
+        this.cacheWritePerMillion = cacheWritePerMillion;
+    }
+
+    public Double getPeakInputPerMillion() {
+        return peakInputPerMillion;
+    }
+
+    public void setPeakInputPerMillion(Double peakInputPerMillion) {
+        this.peakInputPerMillion = peakInputPerMillion;
+    }
+
+    public Double getPeakOutputPerMillion() {
+        return peakOutputPerMillion;
+    }
+
+    public void setPeakOutputPerMillion(Double peakOutputPerMillion) {
+        this.peakOutputPerMillion = peakOutputPerMillion;
+    }
+
+    public Double getPeakCacheReadPerMillion() {
+        return peakCacheReadPerMillion;
+    }
+
+    public void setPeakCacheReadPerMillion(Double peakCacheReadPerMillion) {
+        this.peakCacheReadPerMillion = peakCacheReadPerMillion;
+    }
+
+    public Double getPeakCacheWritePerMillion() {
+        return peakCacheWritePerMillion;
+    }
+
+    public void setPeakCacheWritePerMillion(Double peakCacheWritePerMillion) {
+        this.peakCacheWritePerMillion = peakCacheWritePerMillion;
+    }
+
+    public Double getDiscount() {
             return discount;
         }
 
@@ -407,6 +475,22 @@ public class GatewayProperties {
 
     public void setModelAliases(Map<String, String> modelAliases) {
         this.modelAliases = modelAliases == null ? new LinkedHashMap<>() : modelAliases;
+    }
+
+    public java.time.LocalTime getPeakWindowStart() {
+        return peakWindowStart;
+    }
+
+    public void setPeakWindowStart(java.time.LocalTime peakWindowStart) {
+        this.peakWindowStart = peakWindowStart;
+    }
+
+    public java.time.LocalTime getPeakWindowEnd() {
+        return peakWindowEnd;
+    }
+
+    public void setPeakWindowEnd(java.time.LocalTime peakWindowEnd) {
+        this.peakWindowEnd = peakWindowEnd;
     }
 
     public Map<String, Price> getPricing() {

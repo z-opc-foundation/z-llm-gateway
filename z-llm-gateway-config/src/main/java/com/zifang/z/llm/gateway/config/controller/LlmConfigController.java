@@ -225,8 +225,21 @@ public class LlmConfigController {
     @BizApi(summary = "changePrice", description = "", tags = { "z-llm-gateway" })
     public Result<Object> changePrice(@RequestBody @BizParam(name = "dto", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.BODY) com.zifang.z.llm.gateway.config.dto.LlmPriceChangeDto dto) {
         llmConfigAccess.assertWriteOperator();
-        return Result.success(priceService.changePrice(dto.getModelKey(), dto.getPromptPerMillion(),
-                dto.getCompletionPerMillion(), dto.getImageInputPerMillion(), dto.getDiscount(), dto.getRemark()));
+        com.zifang.z.llm.gateway.config.entity.LlmGatewayPrice row =
+                new com.zifang.z.llm.gateway.config.entity.LlmGatewayPrice();
+        row.setModelKey(dto.getModelKey());
+        row.setPromptPerMillion(dto.getPromptPerMillion());
+        row.setCompletionPerMillion(dto.getCompletionPerMillion());
+        row.setImageInputPerMillion(dto.getImageInputPerMillion());
+        row.setCacheReadPerMillion(dto.getCacheReadPerMillion());
+        row.setCacheWritePerMillion(dto.getCacheWritePerMillion());
+        row.setPeakInputPerMillion(dto.getPeakInputPerMillion());
+        row.setPeakOutputPerMillion(dto.getPeakOutputPerMillion());
+        row.setPeakCacheReadPerMillion(dto.getPeakCacheReadPerMillion());
+        row.setPeakCacheWritePerMillion(dto.getPeakCacheWritePerMillion());
+        row.setDiscount(dto.getDiscount());
+        row.setRemark(dto.getRemark());
+        return Result.success(priceService.changePrice(row));
     }
 
     @Operation(summary = "把 DB 生效价全量重推网关运行时 (多实例其它节点重载用)")

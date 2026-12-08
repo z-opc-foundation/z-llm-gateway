@@ -32,6 +32,21 @@ public class LlmGatewayPrice {
     private Double completionPerMillion;
     @BizField(name = "imageInputPerMillion", type = BizField.FieldType.DECIMAL)
     private Double imageInputPerMillion;
+    /** 缓存命中价; null = 缓存命中部分免费. */
+    @BizField(name = "cacheReadPerMillion", type = BizField.FieldType.DECIMAL)
+    private Double cacheReadPerMillion;
+    /** 缓存写回价; null = 回落输入价. */
+    @BizField(name = "cacheWritePerMillion", type = BizField.FieldType.DECIMAL)
+    private Double cacheWritePerMillion;
+    /** 忙时输入价; null = 输入不分档. */
+    @BizField(name = "peakInputPerMillion", type = BizField.FieldType.DECIMAL)
+    private Double peakInputPerMillion;
+    @BizField(name = "peakOutputPerMillion", type = BizField.FieldType.DECIMAL)
+    private Double peakOutputPerMillion;
+    @BizField(name = "peakCacheReadPerMillion", type = BizField.FieldType.DECIMAL)
+    private Double peakCacheReadPerMillion;
+    @BizField(name = "peakCacheWritePerMillion", type = BizField.FieldType.DECIMAL)
+    private Double peakCacheWritePerMillion;
     @BizField(name = "discount", type = BizField.FieldType.DECIMAL)
     private Double discount;
     @BizField(name = "status", type = BizField.FieldType.INTEGER)
@@ -81,6 +96,54 @@ public class LlmGatewayPrice {
 
     public void setImageInputPerMillion(Double imageInputPerMillion) {
         this.imageInputPerMillion = imageInputPerMillion;
+    }
+
+    public Double getCacheReadPerMillion() {
+        return cacheReadPerMillion;
+    }
+
+    public void setCacheReadPerMillion(Double cacheReadPerMillion) {
+        this.cacheReadPerMillion = cacheReadPerMillion;
+    }
+
+    public Double getCacheWritePerMillion() {
+        return cacheWritePerMillion;
+    }
+
+    public void setCacheWritePerMillion(Double cacheWritePerMillion) {
+        this.cacheWritePerMillion = cacheWritePerMillion;
+    }
+
+    public Double getPeakInputPerMillion() {
+        return peakInputPerMillion;
+    }
+
+    public void setPeakInputPerMillion(Double peakInputPerMillion) {
+        this.peakInputPerMillion = peakInputPerMillion;
+    }
+
+    public Double getPeakOutputPerMillion() {
+        return peakOutputPerMillion;
+    }
+
+    public void setPeakOutputPerMillion(Double peakOutputPerMillion) {
+        this.peakOutputPerMillion = peakOutputPerMillion;
+    }
+
+    public Double getPeakCacheReadPerMillion() {
+        return peakCacheReadPerMillion;
+    }
+
+    public void setPeakCacheReadPerMillion(Double peakCacheReadPerMillion) {
+        this.peakCacheReadPerMillion = peakCacheReadPerMillion;
+    }
+
+    public Double getPeakCacheWritePerMillion() {
+        return peakCacheWritePerMillion;
+    }
+
+    public void setPeakCacheWritePerMillion(Double peakCacheWritePerMillion) {
+        this.peakCacheWritePerMillion = peakCacheWritePerMillion;
     }
 
     public Double getDiscount() {

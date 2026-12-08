@@ -57,6 +57,12 @@ public class CallRecord {
     private boolean unpriced;
     /** 计费命中的标价版本 (DB 管理价自增版本; 静态配置价 0; 失败/未配价 -1). */
     private long priceVersion = -1L;
+    /** 缓存命中 token (promptTokens 的子集). */
+    private long cacheReadTokens;
+    /** 缓存写回 token (promptTokens 的子集). */
+    private long cacheWriteTokens;
+    /** 计费档位: PEAK / OFF_PEAK; null = 未分档或未配价. */
+    private String priceTier;
     /** 见 STATUS_* 常量. */
     private String status;
     /** 失败时的错误码 (GatewayException#getCode); 成功为 null. */
@@ -228,6 +234,33 @@ public class CallRecord {
         return this;
     }
 
+    public long getCacheReadTokens() {
+        return cacheReadTokens;
+    }
+
+    public CallRecord setCacheReadTokens(long cacheReadTokens) {
+        this.cacheReadTokens = cacheReadTokens;
+        return this;
+    }
+
+    public long getCacheWriteTokens() {
+        return cacheWriteTokens;
+    }
+
+    public CallRecord setCacheWriteTokens(long cacheWriteTokens) {
+        this.cacheWriteTokens = cacheWriteTokens;
+        return this;
+    }
+
+    public String getPriceTier() {
+        return priceTier;
+    }
+
+    public CallRecord setPriceTier(String priceTier) {
+        this.priceTier = priceTier;
+        return this;
+    }
+
     public String getStatus() {
         return status;
     }
@@ -273,10 +306,13 @@ public class CallRecord {
         }
         this.promptTokens = rec.promptTokens();
         this.completionTokens = rec.completionTokens();
+        this.cacheReadTokens = rec.cacheReadTokens();
+        this.cacheWriteTokens = rec.cacheWriteTokens();
         this.totalTokens = rec.promptTokens() + rec.completionTokens();
         this.cost = rec.cost();
         this.unpriced = rec.estimated();
         this.priceVersion = rec.priceVersion();
+        this.priceTier = rec.priceTier();
         return this;
     }
 }
