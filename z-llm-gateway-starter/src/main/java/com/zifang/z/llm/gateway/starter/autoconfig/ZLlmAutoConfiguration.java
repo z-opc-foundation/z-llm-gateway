@@ -124,9 +124,16 @@ public class ZLlmAutoConfiguration {
      *
      * <p>listener 来自任意模块 (如 z-llm-config 的 DB 落库实现), 通过 ObjectProvider
      * 收集 — 不依赖装配顺序, 配置模块装没装都不影响缓冲本体.
+     *
+     * <p><b>无条件注册并标 {@code @Primary}</b>: ring bean 自身也实现了 CallRecordSink,
+     * 原来的 {@code @ConditionalOnMissingBean(CallRecordSink)} 在 ring 已先注册时 (真实宿主
+     * 的评估顺序正是如此) 会误判"已有 sink"而跳过 composite ⇒ DB 落库 listener 永远挂不上
+     * (0.1.12 引入落库起一直如此, 2026-12-09 司内模型真枪测试才暴露: ring 有记录、
+     * usage_record 表恒空、无失败日志、写线程不存在)。去掉条件 + primary 标注后,
+     * byType 注入点 (各 service) 拿到 composite, ring 继续供 admin 按具体类型注入.
      */
     @Bean("zLlmCallRecordSink")
-    @ConditionalOnMissingBean(CallRecordSink.class)
+    @org.springframework.context.annotation.Primary
     public CallRecordSink callRecordSink(RingBufferCallRecordSink ring,
                                          ObjectProvider<CallRecordListener> listeners) {
         return new CompositeCallRecordSink(ring,

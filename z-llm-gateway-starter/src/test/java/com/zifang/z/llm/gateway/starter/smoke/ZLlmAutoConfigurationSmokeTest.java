@@ -66,4 +66,39 @@ public class ZLlmAutoConfigurationSmokeTest {
                     .isEqualTo("sk-test");
         });
     }
+
+    @Test
+    public void call_record_sink_is_composite_and_carries_listeners() {
+        // 回归锁: ring bean 自身实现了 CallRecordSink, composite 的
+        // @ConditionalOnMissingBean(CallRecordSink) 若不 ignored 它, 评估时必然误判
+        // "已有 sink" 而跳过 composite ⇒ DB 落库 listener 永远挂不上 (0.1.12~0.1.14 实际如此,
+        // AIO 里 ring 有记录、usage_record 表恒空). 此处断言 composite 必须注册且 listener 在列.
+        java.util.List<com.zifang.z.llm.gateway.core.usage.CallRecord> received =
+                new java.util.ArrayList<>();
+        contextRunner.withPropertyValues(
+                "z.llm.enabled=true",
+                "z.llm.credentials[0].alias=openai-primary",
+                "z.llm.credentials[0].vendor=OPENAI",
+                "z.llm.credentials[0].api-key=sk-test",
+                "z.llm.credentials[0].priority=10",
+                "z.llm.credentials[0].status=active"
+        ).withBean("recordingListener", com.zifang.z.llm.gateway.core.usage.CallRecordListener.class,
+                () -> received::add).run(ctx -> {
+            com.zifang.z.llm.gateway.core.usage.CallRecordSink sink =
+                    ctx.getBean("zLlmCallRecordSink",
+                            com.zifang.z.llm.gateway.core.usage.CallRecordSink.class);
+            // composite (而非裸 ring) 必须占据 sink 位 — 否则旁路 listener 全部落空.
+            org.assertj.core.api.Assertions.assertThat(sink)
+                    .isInstanceOf(com.zifang.z.llm.gateway.core.usage.CompositeCallRecordSink.class);
+            assertThat(ctx).hasSingleBean(
+                    com.zifang.z.llm.gateway.core.usage.RingBufferCallRecordSink.class);
+            sink.record(new com.zifang.z.llm.gateway.core.usage.CallRecord()
+                    .setRequestId("regression-lock"));
+            assertThat(received).hasSize(1);
+            assertThat(received.get(0).getRequestId()).isEqualTo("regression-lock");
+            // ring 也照常收到 (composite 转发).
+            assertThat(ctx.getBean(com.zifang.z.llm.gateway.core.usage.RingBufferCallRecordSink.class)
+                    .latest(1, null)).hasSize(1);
+        });
+    }
 }
