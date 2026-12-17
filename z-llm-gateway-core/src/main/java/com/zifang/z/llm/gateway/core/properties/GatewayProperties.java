@@ -181,6 +181,67 @@ public class GatewayProperties {
      */
     private Integer callRecordBufferSize = 1000;
 
+    /**
+     * 实时语音 ASR WebSocket 代理（/v1/realtime/asr 与 /v1/ws/realtime-asr）.
+     * <p>静态配置兜底：配置面（z-llm-config）的 ASR 模型行优先，未命中时回落到这里的
+     * upstreamUrl/upstreamApiKey/upstreamModel。
+     */
+    @NestedConfigurationProperty
+    private RealtimeAsr realtimeAsr = new RealtimeAsr();
+
+    public static class RealtimeAsr {
+        /** 是否启用实时 ASR 代理（默认 true；引入 starter 且宿主开启 WebSocket 即生效）。 */
+        private boolean enabled = true;
+        /** 上游 ws/wss 地址（兜底路径必填）。 */
+        private String upstreamUrl;
+        /** 上游 Bearer 凭据。 */
+        private String upstreamApiKey;
+        /** 上游真实模型名（run-task payload.model 改写成它）。 */
+        private String upstreamModel;
+        /** 对外暴露的模型名（请求未带 ?model= 时使用）；缺省取 upstreamModel。 */
+        private String defaultModel;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getUpstreamUrl() {
+            return upstreamUrl;
+        }
+
+        public void setUpstreamUrl(String upstreamUrl) {
+            this.upstreamUrl = upstreamUrl;
+        }
+
+        public String getUpstreamApiKey() {
+            return upstreamApiKey;
+        }
+
+        public void setUpstreamApiKey(String upstreamApiKey) {
+            this.upstreamApiKey = upstreamApiKey;
+        }
+
+        public String getUpstreamModel() {
+            return upstreamModel;
+        }
+
+        public void setUpstreamModel(String upstreamModel) {
+            this.upstreamModel = upstreamModel;
+        }
+
+        public String getDefaultModel() {
+            return defaultModel;
+        }
+
+        public void setDefaultModel(String defaultModel) {
+            this.defaultModel = defaultModel;
+        }
+    }
+
     public static class Retry {
         /** 是否启用跨凭据 failover. */
         private boolean enabled = true;
@@ -603,5 +664,13 @@ public class GatewayProperties {
 
     public void setCallRecordBufferSize(Integer callRecordBufferSize) {
         this.callRecordBufferSize = callRecordBufferSize;
+    }
+
+    public RealtimeAsr getRealtimeAsr() {
+        return realtimeAsr;
+    }
+
+    public void setRealtimeAsr(RealtimeAsr realtimeAsr) {
+        this.realtimeAsr = realtimeAsr != null ? realtimeAsr : new RealtimeAsr();
     }
 }

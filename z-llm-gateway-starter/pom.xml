@@ -105,6 +105,12 @@
             <artifactId>spring-web</artifactId>
         </dependency>
 
+        <!-- 实时 ASR WebSocket 代理（/v1/realtime/asr、/v1/ws/realtime-asr） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-websocket</artifactId>
+        </dependency>
+
         <!-- 单元测试 -->
 
         <!-- Spring Boot Test (冒烟测试) -->

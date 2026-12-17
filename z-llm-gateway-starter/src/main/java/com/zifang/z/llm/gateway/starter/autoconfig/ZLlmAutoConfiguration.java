@@ -11,6 +11,11 @@ import com.zifang.z.llm.gateway.core.properties.GatewayProperties;
 import com.zifang.z.llm.gateway.core.registry.CredentialOverrideService;
 import com.zifang.z.llm.gateway.core.registry.LlmCredentialStore;
 import com.zifang.z.llm.gateway.core.registry.LlmManagedRuntime;
+import com.zifang.z.llm.gateway.core.realtime.RealtimeAsrTargetResolver;
+import com.zifang.z.llm.gateway.starter.realtime.RealtimeAsrHandshakeInterceptor;
+import com.zifang.z.llm.gateway.starter.realtime.RealtimeAsrWebSocketConfig;
+import com.zifang.z.llm.gateway.starter.realtime.RealtimeAsrWebSocketHandler;
+import com.zifang.z.llm.gateway.starter.realtime.StaticRealtimeAsrTargetResolver;
 import com.zifang.z.llm.gateway.core.registry.LlmProviderRegistry;
 import com.zifang.z.llm.gateway.core.resilience.ProviderInvoker;
 import com.zifang.z.llm.gateway.core.router.ModelRouter;
@@ -272,4 +277,35 @@ public class ZLlmAutoConfiguration {
         return service;
     }
 
+
+    // ── 实时语音 ASR WebSocket 代理 ──
+
+    @Bean("zLlmRealtimeAsrTargetResolver")
+    public RealtimeAsrTargetResolver staticRealtimeAsrTargetResolver(GatewayProperties properties) {
+        return new StaticRealtimeAsrTargetResolver(properties);
+    }
+
+    @Bean("zLlmRealtimeAsrHandshakeInterceptor")
+    @ConditionalOnProperty(name = "z.llm.realtime-asr.enabled", havingValue = "true", matchIfMissing = true)
+    public RealtimeAsrHandshakeInterceptor realtimeAsrHandshakeInterceptor(
+            ApiKeyService apiKeyService,
+            RealtimeAsrTargetResolver targetResolver,
+            GatewayProperties properties,
+            UsageLedger usageLedger) {
+        return new RealtimeAsrHandshakeInterceptor(apiKeyService, targetResolver, properties, usageLedger);
+    }
+
+    @Bean("zLlmRealtimeAsrWebSocketHandler")
+    @ConditionalOnProperty(name = "z.llm.realtime-asr.enabled", havingValue = "true", matchIfMissing = true)
+    public RealtimeAsrWebSocketHandler realtimeAsrWebSocketHandler() {
+        return new RealtimeAsrWebSocketHandler();
+    }
+
+    @Bean("zLlmRealtimeAsrWebSocketConfig")
+    @ConditionalOnProperty(name = "z.llm.realtime-asr.enabled", havingValue = "true", matchIfMissing = true)
+    public RealtimeAsrWebSocketConfig realtimeAsrWebSocketConfig(
+            RealtimeAsrWebSocketHandler handler,
+            RealtimeAsrHandshakeInterceptor interceptor) {
+        return new RealtimeAsrWebSocketConfig(handler, interceptor);
+    }
 }
