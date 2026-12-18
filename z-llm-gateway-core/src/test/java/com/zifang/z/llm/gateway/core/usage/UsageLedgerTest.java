@@ -118,4 +118,48 @@ public class UsageLedgerTest {
         ledger.reset();
         assertTrue(rows(ledger.snapshot(), "byKey").isEmpty());
     }
+
+    @Test
+    public void resourceUsageIsPricedPerMinuteAndTrackedSeparately() {
+        UsageLedger ledger = new UsageLedger(priced());
+        ApiKey k = TestFixtures.key("k5", "sk-k5", null, null);
+        k.setTenantCode("tenant-a");
+        UsageLedger.Record r = ledger.recordResource(k, "qwen-asr", 90_000L, 0.4d);
+        // 1.5 分钟 * 0.4 = 0.6
+        assertEquals(0.6d, r.cost(), 1e-9);
+        assertFalse(r.estimated());
+        assertEquals(0L, r.promptTokens());
+        assertEquals(0.6d, ledger.totalCost(k), 1e-9);
+
+        Map<String, Object> snap = ledger.snapshot();
+        Map<String, Object> keyRow = rows(snap, "byKey").get(0);
+        assertEquals(1L, keyRow.get("requests"));
+        assertEquals(90_000L, keyRow.get("resourceMillis"));
+        assertEquals(0.6d, keyRow.get("cost"));
+        assertEquals(0.6d, ledger.totalCostByTenant("tenant-a"), 1e-9);
+    }
+
+    @Test
+    public void unpricedResourceUsageIsFlaggedAndZeroCost() {
+        UsageLedger ledger = new UsageLedger(priced());
+        ApiKey k = TestFixtures.key("k6", "sk-k6", null, null);
+        UsageLedger.Record r = ledger.recordResource(k, "qwen-asr", 60_000L, null);
+        assertTrue(r.estimated());
+        assertEquals(-1L, r.priceVersion());
+        assertEquals(0d, r.cost(), 1e-9);
+        assertEquals(1L, rows(ledger.snapshot(), "byKey").get(0).get("unpricedRequests"));
+    }
+
+    @Test
+    public void failureWithModelUpdatesKeyModelAndTenantDimensions() {
+        UsageLedger ledger = new UsageLedger(priced());
+        ApiKey k = TestFixtures.key("k7", "sk-k7", null, null);
+        k.setTenantCode("tenant-b");
+        ledger.recordFailure(k, Vendor.OPENAI, "gpt-4o");
+        Map<String, Object> snap = ledger.snapshot();
+        assertEquals(1L, rows(snap, "byKey").get(0).get("failures"));
+        assertEquals(1L, rows(snap, "byKeyModel").get(0).get("failures"));
+        assertEquals("openai/gpt-4o", rows(snap, "byKeyModel").get(0).get("model"));
+        assertEquals(1L, rows(snap, "byTenant").get(0).get("failures"));
+    }
 }

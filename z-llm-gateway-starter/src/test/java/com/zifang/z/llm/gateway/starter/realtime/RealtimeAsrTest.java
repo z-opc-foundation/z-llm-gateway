@@ -48,6 +48,7 @@ public class RealtimeAsrTest {
         cfg.setUpstreamApiKey("sk-upstream");
         cfg.setUpstreamModel("qwen-asr");
         cfg.setDefaultModel("qwen-asr");
+        cfg.setPricePerMinute(0.25d);
         properties.setRealtimeAsr(cfg);
         StaticRealtimeAsrTargetResolver resolver = new StaticRealtimeAsrTargetResolver(properties);
         RealtimeAsrTarget target = resolver.resolve(null);
@@ -56,6 +57,7 @@ public class RealtimeAsrTest {
         assertEquals("qwen-asr", target.getUpstreamModel());
         assertEquals("wss://asr.example.com/v1/realtime", target.getEndpoint());
         assertEquals("sk-upstream", target.getApiKey());
+        assertEquals(Double.valueOf(0.25d), target.getPricePerMinute());
         assertNull(resolver.resolve("other-model"));
         assertEquals("qwen-asr", resolver.defaultModel());
     }
@@ -91,6 +93,7 @@ public class RealtimeAsrTest {
         Map<String, Object> attrs = new HashMap<>();
         assertTrue(interceptor.beforeHandshake(ok, resp2, new TextWebSocketHandler(), attrs));
         assertNotNull(attrs.get(RealtimeAsrHandshakeInterceptor.ATTR_TARGET));
+        assertNotNull(attrs.get(RealtimeAsrHandshakeInterceptor.ATTR_API_KEY));
 
         ServerHttpRequest wrongModel = mockRequest("ws://localhost/v1/realtime/asr?model=other", auth);
         ServerHttpResponse resp3 = mock(ServerHttpResponse.class);

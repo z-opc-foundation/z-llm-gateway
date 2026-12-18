@@ -3,7 +3,11 @@ package com.zifang.z.llm.gateway.starter.realtime;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.zifang.z.llm.gateway.api.dto.ApiKey;
 import com.zifang.z.llm.gateway.core.realtime.RealtimeAsrTarget;
+import com.zifang.z.llm.gateway.core.usage.CallRecordSink;
+import com.zifang.z.llm.gateway.core.usage.RealtimeAsrMeter;
+import com.zifang.z.llm.gateway.core.usage.UsageLedger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.socket.BinaryMessage;
@@ -56,6 +60,16 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
     });
 
     private final Map<String, UpstreamConnection> connections = new ConcurrentHashMap<>();
+    private final RealtimeAsrMeter meter;
+
+    public RealtimeAsrWebSocketHandler() {
+        this(null, null);
+    }
+
+    public RealtimeAsrWebSocketHandler(UsageLedger usageLedger, CallRecordSink callRecordSink) {
+        this.meter = usageLedger == null && callRecordSink == null
+                ? null : new RealtimeAsrMeter(usageLedger, callRecordSink);
+    }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
@@ -66,7 +80,10 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
             closeQuietly(session, CloseStatus.POLICY_VIOLATION);
             return;
         }
-        UpstreamConnection conn = new UpstreamConnection(session, target);
+        Object keyAttr = session.getAttributes().get(RealtimeAsrHandshakeInterceptor.ATTR_API_KEY);
+        ApiKey apiKey = keyAttr instanceof ApiKey ? (ApiKey) keyAttr : null;
+        RealtimeAsrMeter.Session meterSession = meter == null ? null : meter.start(apiKey, target);
+        UpstreamConnection conn = new UpstreamConnection(session, target, meterSession);
         connections.put(session.getId(), conn);
         try {
             UpstreamListener listener = new UpstreamListener(this, conn);
@@ -79,6 +96,7 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
                     target.getModel(), target.getEndpoint());
         } catch (Exception e) {
             connections.remove(session.getId());
+            conn.settleMeter(true, "upstream_connect_failed");
             log.warn("[z-llm] Realtime ASR upstream connect failed: model={}, error={}",
                     target.getModel(), e.getMessage());
             closeQuietly(session, CloseStatus.SERVER_ERROR.withReason("upstream connect failed"));
@@ -105,6 +123,7 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
         ByteBuffer payload = message.getPayload();
         byte[] bytes = new byte[payload.remaining()];
         payload.duplicate().get(bytes);
+        conn.addAudioBytes(bytes.length);
         conn.enqueueBinary(bytes);
         conn.flush();
     }
@@ -114,6 +133,7 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
         log.warn("[z-llm] Realtime ASR transport error: {}", exception.getMessage());
         UpstreamConnection conn = connections.remove(session.getId());
         if (conn != null) {
+            conn.settleMeter(true, "transport_error");
             conn.closeUpstreamQuietly();
         }
         closeQuietly(session, CloseStatus.SERVER_ERROR);
@@ -123,6 +143,10 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         UpstreamConnection conn = connections.remove(session.getId());
         if (conn != null) {
+            boolean failed = status != null && status.getCode() > 0
+                    && status.getCode() != CloseStatus.NORMAL.getCode()
+                    && status.getCode() != 1005;
+            conn.settleMeter(failed, failed ? "closed_" + status.getCode() : null);
             conn.closeUpstreamQuietly();
             log.debug("[z-llm] Realtime ASR closed: model={}, status={}",
                     conn.target.getModel(), status);
@@ -159,6 +183,8 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
 
     void onUpstreamClosed(UpstreamConnection conn, int statusCode, String reason) {
         connections.remove(conn.client.getId());
+        boolean failed = statusCode > 0 && statusCode != WebSocket.NORMAL_CLOSURE && statusCode != 1005;
+        conn.settleMeter(failed, failed ? "upstream_closed_" + statusCode : null);
         CloseStatus status = mapCloseStatus(statusCode, reason);
         log.debug("[z-llm] Realtime ASR upstream closed: model={}, code={}",
                 conn.target.getModel(), statusCode);
@@ -166,6 +192,7 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
     }
 
     void onUpstreamError(UpstreamConnection conn, Throwable error) {
+        conn.settleMeter(true, "upstream_error");
         log.warn("[z-llm] Realtime ASR upstream error: model={}, error={}",
                 conn.target.getModel(), error != null ? error.getMessage() : "unknown");
         connections.remove(conn.client.getId());
@@ -175,6 +202,7 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
 
     private void fail(UpstreamConnection conn, CloseStatus status) {
         connections.remove(conn.client.getId());
+        conn.settleMeter(true, "relay_failed");
         conn.closeUpstreamQuietly();
         closeQuietly(conn.client, status);
     }
@@ -298,6 +326,7 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
     static final class UpstreamConnection {
         final WebSocketSession client;
         final RealtimeAsrTarget target;
+        final RealtimeAsrMeter.Session meter;
         final ExecutorService listenerExecutor;
         private final Object lock = new Object();
         private final Deque<Object> pending = new ArrayDeque<>();
@@ -306,14 +335,28 @@ public class RealtimeAsrWebSocketHandler extends AbstractWebSocketHandler {
         private final AtomicBoolean closed = new AtomicBoolean(false);
         CompletableFuture<WebSocket> upstreamFuture;
 
-        UpstreamConnection(WebSocketSession client, RealtimeAsrTarget target) {
+        UpstreamConnection(WebSocketSession client, RealtimeAsrTarget target,
+                           RealtimeAsrMeter.Session meter) {
             this.client = client;
             this.target = target;
+            this.meter = meter;
             this.listenerExecutor = Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "z-llm-realtime-asr-down");
                 t.setDaemon(true);
                 return t;
             });
+        }
+
+        void addAudioBytes(long bytes) {
+            if (meter != null) {
+                meter.addAudioBytes(bytes);
+            }
+        }
+
+        void settleMeter(boolean failed, String errorCode) {
+            if (meter != null) {
+                meter.settle(failed, errorCode);
+            }
         }
 
         void attachUpstream(WebSocket webSocket) {

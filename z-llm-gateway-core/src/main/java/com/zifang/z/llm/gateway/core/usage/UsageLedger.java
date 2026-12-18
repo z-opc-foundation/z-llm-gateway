@@ -112,6 +112,7 @@ public class UsageLedger {
         final AtomicLong completionTokens = new AtomicLong();
         final AtomicLong cacheReadTokens = new AtomicLong();
         final AtomicLong cacheWriteTokens = new AtomicLong();
+        final AtomicLong resourceMillis = new AtomicLong();
         final AtomicLong peakRequests = new AtomicLong();
         final AtomicLong failures = new AtomicLong();
         final AtomicLong unpriced = new AtomicLong();
@@ -215,10 +216,50 @@ public class UsageLedger {
     }
 
     public void recordFailure(ApiKey key) {
+        recordFailure(key, null, null);
+    }
+
+    /**
+     * 失败计数（按 key / key+model / tenant 三个维度同步累计）。
+     *
+     * <p>模型在路由前失败时 {@code vendor}/{@code bareModel} 可为 null，此时只记 key 维度。
+     */
+    public void recordFailure(ApiKey key, Vendor vendor, String bareModel) {
         if (key == null || key.getId() == null) {
             return;
         }
         bucket(byKey, key.getId()).failures.incrementAndGet();
+        if (bareModel != null && !bareModel.isEmpty()) {
+            String canonical = vendor == null ? bareModel : vendor.code() + "/" + bareModel;
+            bucket(byKeyModel, key.getId() + "|" + canonical).failures.incrementAndGet();
+        }
+        String tc = key.getTenantCode();
+        if (tc != null && !tc.isEmpty()) {
+            bucket(byTenant, tc).failures.incrementAndGet();
+        }
+    }
+
+    /**
+     * 资源型用量记账（如实时 ASR 的音频会话时长）：按毫秒数 × 每分钟单价计成本。
+     *
+     * <p>单价为空按未配价处理（成本 0 且计入 unpricedRequests）。
+     */
+    public Record recordResource(ApiKey key, String resourceName, long resourceMillis, Double pricePerMinute) {
+        long ms = Math.max(0L, resourceMillis);
+        String name = resourceName == null || resourceName.isEmpty() ? "resource" : resourceName;
+        boolean unpriced = pricePerMinute == null;
+        double cost = unpriced ? 0d : ms / 60_000d * pricePerMinute;
+        Record rec = new Record(name, 0L, 0L, 0L, 0L, cost, unpriced, unpriced ? -1L : 0L, null);
+        if (key == null || key.getId() == null) {
+            return rec;
+        }
+        accumulateResource(bucket(byKey, key.getId()), ms, cost, unpriced);
+        accumulateResource(bucket(byKeyModel, key.getId() + "|" + name), ms, cost, unpriced);
+        String tc = key.getTenantCode();
+        if (tc != null && !tc.isEmpty()) {
+            accumulateResource(bucket(byTenant, tc), ms, cost, unpriced);
+        }
+        return rec;
     }
 
     /** 累计 token 数 (供限流做 TPM 判定前的已用量查询). */
@@ -308,6 +349,7 @@ public class UsageLedger {
         m.put("completionTokens", b.completionTokens.get());
         m.put("cacheReadTokens", b.cacheReadTokens.get());
         m.put("cacheWriteTokens", b.cacheWriteTokens.get());
+        m.put("resourceMillis", b.resourceMillis.get());
         m.put("peakRequests", b.peakRequests.get());
         m.put("failures", b.failures.get());
         m.put("unpricedRequests", b.unpriced.get());
@@ -326,6 +368,17 @@ public class UsageLedger {
         if (peak) {
             b.peakRequests.incrementAndGet();
         }
+        b.cost.add(cost);
+        b.lastSeenMs = System.currentTimeMillis();
+        if (unpriced) {
+            b.unpriced.incrementAndGet();
+        }
+    }
+
+    private static void accumulateResource(Bucket b, long resourceMillis,
+                                           double cost, boolean unpriced) {
+        b.requests.incrementAndGet();
+        b.resourceMillis.addAndGet(resourceMillis);
         b.cost.add(cost);
         b.lastSeenMs = System.currentTimeMillis();
         if (unpriced) {

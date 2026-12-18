@@ -32,6 +32,7 @@ public class RealtimeAsrHandshakeInterceptor implements HandshakeInterceptor {
     private static final Logger log = LoggerFactory.getLogger(RealtimeAsrHandshakeInterceptor.class);
 
     public static final String ATTR_TARGET = "z.llm.realtime.asr.target";
+    public static final String ATTR_API_KEY = "z.llm.realtime.asr.apiKey";
 
     private final ApiKeyService apiKeyService;
     private final RealtimeAsrTargetResolver resolver;
@@ -114,6 +115,7 @@ public class RealtimeAsrHandshakeInterceptor implements HandshakeInterceptor {
         }
 
         attributes.put(ATTR_TARGET, target);
+        attributes.put(ATTR_API_KEY, apiKey);
         log.debug("[z-llm] Realtime ASR handshake OK: akId={}, model={}",
                 apiKey.getId(), target.getModel());
         return true;

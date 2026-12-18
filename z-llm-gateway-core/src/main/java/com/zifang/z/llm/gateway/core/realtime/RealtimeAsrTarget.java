@@ -13,12 +13,20 @@ public final class RealtimeAsrTarget {
     private final String endpoint;
     /** 上游凭据（Bearer）。 */
     private final String apiKey;
+    /** 计费单价（每分钟，币种取 z.llm.currency）；null = 未配价（按 0 计并记 unpriced）。 */
+    private final Double pricePerMinute;
 
     public RealtimeAsrTarget(String model, String upstreamModel, String endpoint, String apiKey) {
+        this(model, upstreamModel, endpoint, apiKey, null);
+    }
+
+    public RealtimeAsrTarget(String model, String upstreamModel, String endpoint, String apiKey,
+                             Double pricePerMinute) {
         this.model = model;
         this.upstreamModel = upstreamModel;
         this.endpoint = endpoint;
         this.apiKey = apiKey;
+        this.pricePerMinute = pricePerMinute;
     }
 
     public String getModel() {
@@ -35,5 +43,9 @@ public final class RealtimeAsrTarget {
 
     public String getApiKey() {
         return apiKey;
+    }
+
+    public Double getPricePerMinute() {
+        return pricePerMinute;
     }
 }

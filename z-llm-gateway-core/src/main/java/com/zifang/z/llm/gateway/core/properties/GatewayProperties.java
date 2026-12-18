@@ -200,6 +200,8 @@ public class GatewayProperties {
         private String upstreamModel;
         /** 对外暴露的模型名（请求未带 ?model= 时使用）；缺省取 upstreamModel。 */
         private String defaultModel;
+        /** 实时 ASR 计费单价（每分钟，币种取 z.llm.currency）；null = 未配价。 */
+        private Double pricePerMinute;
 
         public boolean isEnabled() {
             return enabled;
@@ -239,6 +241,14 @@ public class GatewayProperties {
 
         public void setDefaultModel(String defaultModel) {
             this.defaultModel = defaultModel;
+        }
+
+        public Double getPricePerMinute() {
+            return pricePerMinute;
+        }
+
+        public void setPricePerMinute(Double pricePerMinute) {
+            this.pricePerMinute = pricePerMinute;
         }
     }
 

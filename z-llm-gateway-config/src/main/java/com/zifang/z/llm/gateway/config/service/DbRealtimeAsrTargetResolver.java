@@ -106,11 +106,13 @@ public class DbRealtimeAsrTargetResolver implements RealtimeAsrTargetResolver {
             }
             String endpoint = null;
             String upstreamModel = null;
+            Double pricePerMinute = null;
             if (StringUtils.hasText(entry.getExtConfig())) {
                 try {
                     JsonNode ext = JSON.readTree(entry.getExtConfig());
                     endpoint = firstText(ext, "endpoint", "wsUrl", "url");
                     upstreamModel = firstText(ext, "upstreamModel", "upstream_model");
+                    pricePerMinute = firstDouble(ext, "pricePerMinute", "price_per_minute");
                 } catch (Exception ignored) {
                 }
             }
@@ -133,7 +135,7 @@ public class DbRealtimeAsrTargetResolver implements RealtimeAsrTargetResolver {
                 return null;
             }
             String upstream = StringUtils.hasText(upstreamModel) ? upstreamModel.trim() : service;
-            return new RealtimeAsrTarget(service, upstream, endpoint, apiKey.trim());
+            return new RealtimeAsrTarget(service, upstream, endpoint, apiKey.trim(), pricePerMinute);
         } catch (Exception e) {
             log.warn("[z-llm] realtime ASR query failed for model={}: {}", service, e.getMessage());
             return null;
@@ -154,6 +156,25 @@ public class DbRealtimeAsrTargetResolver implements RealtimeAsrTargetResolver {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private static Double firstDouble(JsonNode ext, String... names) {
+        if (ext == null || !ext.isObject()) {
+            return null;
+        }
+        for (String name : names) {
+            JsonNode n = ext.get(name);
+            if (n != null && n.isNumber()) {
+                return n.asDouble();
+            }
+            if (n != null && n.isTextual()) {
+                try {
+                    return Double.parseDouble(n.asText().trim());
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return null;
     }
 
     private static String firstText(JsonNode ext, String... names) {
@@ -201,7 +222,8 @@ public class DbRealtimeAsrTargetResolver implements RealtimeAsrTargetResolver {
             return null;
         }
         String effectiveUpstream = upstreamModel != null ? upstreamModel : effectiveModel;
-        return new RealtimeAsrTarget(effectiveModel, effectiveUpstream, url, apiKey);
+        return new RealtimeAsrTarget(effectiveModel, effectiveUpstream, url, apiKey,
+                cfg.getPricePerMinute());
     }
 
     private String staticDefaultModel() {

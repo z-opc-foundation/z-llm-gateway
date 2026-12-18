@@ -25,6 +25,8 @@ public class CallRecord {
     public static final String PROTOCOL_MULTIMODAL = "multimodal";
     /** 协议面: 重排序 (/v1/rerank). */
     public static final String PROTOCOL_RERANK = "rerank";
+    /** 协议面: 实时语音 ASR WebSocket 会话. */
+    public static final String PROTOCOL_REALTIME_ASR = "realtime_asr";
 
     private String requestId;
     /** 请求开始时间 (epoch millis). */
@@ -63,6 +65,12 @@ public class CallRecord {
     private long cacheWriteTokens;
     /** 计费档位: PEAK / OFF_PEAK; null = 未分档或未配价. */
     private String priceTier;
+    /** 资源型计费类型 (如实时 ASR 的 audio); token 型调用为 null. */
+    private String resourceType;
+    /** 资源用量数值 (实时 ASR 为会话时长毫秒). */
+    private Long resourceUnits;
+    /** 资源用量单位 (实时 ASR 为 ms). */
+    private String resourceUnit;
     /** 见 STATUS_* 常量. */
     private String status;
     /** 失败时的错误码 (GatewayException#getCode); 成功为 null. */
@@ -258,6 +266,33 @@ public class CallRecord {
 
     public CallRecord setPriceTier(String priceTier) {
         this.priceTier = priceTier;
+        return this;
+    }
+
+    public String getResourceType() {
+        return resourceType;
+    }
+
+    public CallRecord setResourceType(String resourceType) {
+        this.resourceType = resourceType;
+        return this;
+    }
+
+    public Long getResourceUnits() {
+        return resourceUnits;
+    }
+
+    public CallRecord setResourceUnits(Long resourceUnits) {
+        this.resourceUnits = resourceUnits;
+        return this;
+    }
+
+    public String getResourceUnit() {
+        return resourceUnit;
+    }
+
+    public CallRecord setResourceUnit(String resourceUnit) {
+        this.resourceUnit = resourceUnit;
         return this;
     }
 

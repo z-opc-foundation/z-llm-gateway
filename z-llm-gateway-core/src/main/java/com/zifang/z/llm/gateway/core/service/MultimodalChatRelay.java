@@ -219,7 +219,7 @@ public class MultimodalChatRelay {
                 lastError = t;
                 if (emitted.get() || !ProviderInvoker.retryable(t)) {
                     invoker.reportFailure(h, t);
-                    usageLedger.recordFailure(key);
+                    usageLedger.recordFailure(key, vendor, resolved.bareModel());
                     notifyErrorOnce(onError, finished, t);
                     throw GatewayException.upstreamFailed(
                             "multimodal stream failed: " + t.getMessage(), t);
@@ -229,7 +229,7 @@ public class MultimodalChatRelay {
             }
         }
         if (lastError != null) {
-            usageLedger.recordFailure(key);
+            usageLedger.recordFailure(key, vendor, resolved.bareModel());
             notifyErrorOnce(onError, finished, lastError);
             throw GatewayException.upstreamFailed(
                     "multimodal stream failed after all credentials: " + lastError.getMessage(), lastError);

@@ -46,7 +46,8 @@ public class StaticRealtimeAsrTargetResolver implements RealtimeAsrTargetResolve
             return null;
         }
         String effectiveUpstream = upstreamModel != null ? upstreamModel : effectiveModel;
-        return new RealtimeAsrTarget(effectiveModel, effectiveUpstream, url, apiKey);
+        return new RealtimeAsrTarget(effectiveModel, effectiveUpstream, url, apiKey,
+                cfg.getPricePerMinute());
     }
 
     @Override

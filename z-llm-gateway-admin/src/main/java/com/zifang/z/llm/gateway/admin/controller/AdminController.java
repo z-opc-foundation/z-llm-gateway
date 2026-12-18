@@ -12,7 +12,9 @@ import com.zifang.z.llm.gateway.core.registry.LlmProviderRegistry;
 import com.zifang.z.llm.gateway.core.service.RateLimiter;
 import com.zifang.z.llm.gateway.core.usage.CallRecord;
 import com.zifang.z.llm.gateway.core.usage.RingBufferCallRecordSink;
+import com.zifang.z.llm.gateway.core.usage.UsageCostLedger;
 import com.zifang.z.llm.gateway.core.usage.UsageLedger;
+import com.zifang.z.llm.gateway.core.usage.UsageLedgerQuery;
 import com.zifang.z.meta.api.annotation.BizApi;
 import com.zifang.z.meta.api.annotation.BizField;
 import com.zifang.z.meta.api.annotation.BizParam;
@@ -58,6 +60,9 @@ public class AdminController {
     /** 可选: 运维覆盖层服务 (由 starter 装配; 纯 admin 部署时为 null). */
     private CredentialOverrideService credentialOverrideService;
 
+    /** 可选: 持久化成本账本查询 (由 z-llm-gateway-config 装配; 无数据源时为 null). */
+    private UsageCostLedger usageCostLedger;
+
     @Autowired(required = false)
     public void setCallRecords(RingBufferCallRecordSink callRecords) {
         this.callRecords = callRecords;
@@ -66,6 +71,11 @@ public class AdminController {
     @Autowired(required = false)
     public void setCredentialOverrideService(CredentialOverrideService credentialOverrideService) {
         this.credentialOverrideService = credentialOverrideService;
+    }
+
+    @Autowired(required = false)
+    public void setUsageCostLedger(UsageCostLedger usageCostLedger) {
+        this.usageCostLedger = usageCostLedger;
     }
 
     public AdminController(AdminQueryService query,
@@ -340,7 +350,11 @@ public class AdminController {
         m.put("unpriced", r.isUnpriced());
         m.put("cacheReadTokens", r.getCacheReadTokens());
         m.put("cacheWriteTokens", r.getCacheWriteTokens());
+        m.put("priceVersion", r.getPriceVersion());
         m.put("priceTier", r.getPriceTier());
+        m.put("resourceType", r.getResourceType());
+        m.put("resourceUnits", r.getResourceUnits());
+        m.put("resourceUnit", r.getResourceUnit());
         m.put("status", r.getStatus());
         m.put("errorCode", r.getErrorCode());
         m.put("httpStatus", r.getHttpStatus());
@@ -471,6 +485,110 @@ public class AdminController {
     /** 无参重载 (向后兼容), 等价于全量 usage 快照. */
     public Map<String, Object> usage() {
         return usage((String) null);
+    }
+
+    /**
+     * 持久化成本账本：按时间窗口从 {@code z_llm_gateway_usage_record} 聚合请求/token/成本。
+     *
+     * <p>{@code from}/{@code to} 支持 epoch 毫秒、ISO 时间、或 {@code yyyy-MM-dd}
+     * （日期型 from 取东八区 00:00，日期型 to 取次日 00:00，即日期区间两端都含）。
+     * 未传时间范围默认最近 30 天；窗口为 {@code [from, to)}。
+     */
+    @GetMapping("/usage/ledger")
+    @BizApi(summary = "持久化成本账本聚合", description = "基于调用明细表按时间窗口聚合 requests/tokens/cost，可按 day/key/model/tenant/vendor/protocol 分组。", tags = { "z-llm-gateway" })
+    public Map<String, Object> usageLedger(
+            @org.springframework.web.bind.annotation.RequestParam(value = "from", required = false)
+            @BizParam(name = "from", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String from,
+            @org.springframework.web.bind.annotation.RequestParam(value = "to", required = false)
+            @BizParam(name = "to", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String to,
+            @org.springframework.web.bind.annotation.RequestParam(value = "groupBy", required = false)
+            @BizParam(name = "groupBy", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String groupBy,
+            @org.springframework.web.bind.annotation.RequestParam(value = "tenant", required = false)
+            @BizParam(name = "tenant", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String tenant,
+            @org.springframework.web.bind.annotation.RequestParam(value = "keyId", required = false)
+            @BizParam(name = "keyId", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String keyId,
+            @org.springframework.web.bind.annotation.RequestParam(value = "model", required = false)
+            @BizParam(name = "model", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String model,
+            @org.springframework.web.bind.annotation.RequestParam(value = "status", required = false)
+            @BizParam(name = "status", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String status,
+            @org.springframework.web.bind.annotation.RequestParam(value = "vendor", required = false)
+            @BizParam(name = "vendor", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String vendor,
+            @org.springframework.web.bind.annotation.RequestParam(value = "protocol", required = false)
+            @BizParam(name = "protocol", type = BizField.FieldType.STRING, description = "", position = BizParam.Position.QUERY) String protocol) {
+        UsageLedgerQuery q = new UsageLedgerQuery()
+                .setFromMs(parseTimeBound(from, false))
+                .setToMs(parseTimeBound(to, true))
+                .setGroupBy(groupBy)
+                .setTenantCode(tenant)
+                .setApiKeyId(keyId)
+                .setModel(model)
+                .setStatus(status)
+                .setVendor(vendor)
+                .setProtocol(protocol);
+        if (q.getFromMs() != null && q.getToMs() != null && q.getFromMs() >= q.getToMs()) {
+            throw GatewayException.invalidRequest("'from' must be earlier than 'to'");
+        }
+        if (usageCostLedger == null) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            Object currency = usageLedger == null ? null : usageLedger.snapshot().get("currency");
+            out.put("currency", currency);
+            out.put("fromMs", q.getFromMs());
+            out.put("toMs", q.getToMs());
+            out.put("groupBy", q.getGroupBy() == null ? UsageLedgerQuery.GROUP_DAY : q.getGroupBy());
+            out.put("totals", new LinkedHashMap<>());
+            out.put("buckets", new ArrayList<>());
+            out.put("recordCount", 0);
+            out.put("note", "durable cost ledger unavailable (z-llm-gateway-config not wired)");
+            return out;
+        }
+        try {
+            return usageCostLedger.summarize(q);
+        } catch (IllegalArgumentException e) {
+            throw GatewayException.invalidRequest(e.getMessage());
+        }
+    }
+
+    /** 无参重载 (测试/直接调用用), 等价于不带过滤的全量持久化账本汇总. */
+    public Map<String, Object> usageLedger() {
+        return usageLedger(null, null, null, null, null, null, null, null, null);
+    }
+
+    private static final java.time.ZoneId LEDGER_ZONE = java.time.ZoneId.of("Asia/Shanghai");
+
+    private static Long parseTimeBound(String raw, boolean endExclusiveForDate) {
+        if (raw == null) {
+            return null;
+        }
+        String v = raw.trim();
+        if (v.isEmpty()) {
+            return null;
+        }
+        try {
+            if (v.matches("-?\\d+")) {
+                return Long.parseLong(v);
+            }
+            if (v.length() == 10 && v.charAt(4) == '-' && v.charAt(7) == '-') {
+                java.time.LocalDate d = java.time.LocalDate.parse(v);
+                if (endExclusiveForDate) {
+                    d = d.plusDays(1);
+                }
+                return d.atStartOfDay(LEDGER_ZONE).toInstant().toEpochMilli();
+            }
+            if (v.contains("T")) {
+                try {
+                    return java.time.Instant.parse(v).toEpochMilli();
+                } catch (java.time.format.DateTimeParseException ignored) {
+                }
+                try {
+                    return java.time.OffsetDateTime.parse(v).toInstant().toEpochMilli();
+                } catch (java.time.format.DateTimeParseException ignored) {
+                }
+                return java.time.LocalDateTime.parse(v).atZone(LEDGER_ZONE).toInstant().toEpochMilli();
+            }
+            return java.time.LocalDate.parse(v).atStartOfDay(LEDGER_ZONE).toInstant().toEpochMilli();
+        } catch (RuntimeException e) {
+            throw GatewayException.invalidRequest("invalid time bound: " + raw);
+        }
     }
 
     @GetMapping("/health")

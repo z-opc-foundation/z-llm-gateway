@@ -127,7 +127,6 @@ public class RerankService {
             out.setModel(resolved.canonical());
             UsageLedger.Record rec = settle(key, vendor, bare, out.getUsage());
             if (callRecordSink != null) {
-                long prompt = rec == null ? 0L : rec.promptTokens();
                 recordCall(new CallRecord()
                         .setRequestId(requestId)
                         .setStartedAtMs(startedAtMs)
@@ -138,15 +137,15 @@ public class RerankService {
                         .setServedModel(resolved.canonical())
                         .setVendor(vendor.code())
                         .setProtocol(CallRecord.PROTOCOL_RERANK)
-                        .setPromptTokens(prompt)
-                        .setTotalTokens(prompt)
-                        .setCost(rec == null ? 0d : rec.cost())
-                        .setUnpriced(rec != null && rec.estimated())
+                        .setUsage(rec)
                         .setStatus(CallRecord.STATUS_SUCCESS)
                         .setAttempts(attempts.get()));
             }
             return out;
         } catch (Throwable t) {
+            if (usageLedger != null) {
+                usageLedger.recordFailure(key);
+            }
             if (callRecordSink != null) {
                 String code = t instanceof GatewayException
                         ? ((GatewayException) t).getCode() : t.getClass().getSimpleName();

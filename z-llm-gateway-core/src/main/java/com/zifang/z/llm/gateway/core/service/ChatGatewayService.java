@@ -229,6 +229,9 @@ public class ChatGatewayService {
                     .setAttempts(attempts.get()));
             return new ChatOutcome(out, rec, vendor, alias);
         } catch (Throwable t) {
+            if (usageLedger != null) {
+                usageLedger.recordFailure(key);
+            }
             recordFailure(requestId, startedAtMs, startNs, key, requestedModel, t, false,
                     served[0], attempts.get());
             throw t;
@@ -417,7 +420,7 @@ public class ChatGatewayService {
                     // 已经向客户端吐过内容再换凭据, 会让回复变成两段互相矛盾的内容,
                     // 所以这种失败只能就地报错收尾.
                     invoker.reportFailure(h, asyncError[0]);
-                    usageLedger.recordFailure(key);
+                    usageLedger.recordFailure(key, vendor, resolved.bareModel());
                     notifyErrorOnce(onError, finished, asyncError[0]);
                     throw GatewayException.upstreamFailed(
                             "stream failed: " + asyncError[0].getMessage(), asyncError[0]);
@@ -429,7 +432,7 @@ public class ChatGatewayService {
             // 整池凭据都在首 chunk 之前失败: 绝不能当成"成功但 0 chunk"返回,
             // 否则客户端拿到一个空流而无人报错.
             if (lastError != null) {
-                usageLedger.recordFailure(key);
+                usageLedger.recordFailure(key, vendor, resolved.bareModel());
                 notifyErrorOnce(onError, finished, lastError);
                 throw GatewayException.upstreamFailed(
                         "stream failed after all credentials: " + lastError.getMessage(), lastError);
@@ -439,7 +442,7 @@ public class ChatGatewayService {
             // 一个空 SSE。这种情况必须报错, 不能安静地当成功 (否则 Agent 就地聊天永远
             // 只显示 [DONE], 没有任何人知道内容被丢在中间)。
             if (chunkCount[0] == 0) {
-                usageLedger.recordFailure(key);
+                usageLedger.recordFailure(key, vendor, resolved.bareModel());
                 GatewayException zero = GatewayException.upstreamFailed(
                         "upstream stream produced no chunk", null);
                 notifyErrorOnce(onError, finished, zero);

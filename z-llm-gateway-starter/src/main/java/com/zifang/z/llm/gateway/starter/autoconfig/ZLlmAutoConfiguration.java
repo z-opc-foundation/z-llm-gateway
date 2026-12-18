@@ -297,8 +297,9 @@ public class ZLlmAutoConfiguration {
 
     @Bean("zLlmRealtimeAsrWebSocketHandler")
     @ConditionalOnProperty(name = "z.llm.realtime-asr.enabled", havingValue = "true", matchIfMissing = true)
-    public RealtimeAsrWebSocketHandler realtimeAsrWebSocketHandler() {
-        return new RealtimeAsrWebSocketHandler();
+    public RealtimeAsrWebSocketHandler realtimeAsrWebSocketHandler(UsageLedger usageLedger,
+                                                                   CallRecordSink callRecordSink) {
+        return new RealtimeAsrWebSocketHandler(usageLedger, callRecordSink);
     }
 
     @Bean("zLlmRealtimeAsrWebSocketConfig")

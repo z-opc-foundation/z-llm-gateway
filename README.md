@@ -46,6 +46,8 @@ Anthropic 的话，网关负责鉴权（自己签发的 ApiKey）、模型路由
 | 用量记账 | `usage/UsageLedger` | 按 `(key, model)` 累计请求数、token、成本；未配单价的模型计入 `unpricedRequests` |
 | 调用明细 | `usage/CallRecord` + `RingBufferCallRecordSink` + `CompositeCallRecordSink` | 逐次调用一条明细（协议/凭据/用量/TTFT/状态），环形缓冲供 admin 查询，监听器扇出落库 |
 | 明细落库 | `z-llm-gateway-config` → `DbUsageRecordSink` | 守护线程异步批量写 `z_llm_gateway_usage_record`，队列满/写库失败丢明细不拖调用链 |
+| 持久化成本账本 | `core` → `UsageCostLedger` / `UsageLedgerQuery`，`config` → `DbCostLedgerService` | 按 `[fromMs, toMs)` 从明细表聚合 requests/tokens/cost，支持按 day/key/model/tenant/vendor/protocol 分桶；无数据源时降级带 `note` |
+| 实时 ASR 计量 | `usage/RealtimeAsrMeter` + WebSocket handler | 会话关闭时按会话毫秒时长 × `pricePerMinute` 结算，幂等写 `UsageLedger.recordResource` 与 `CallRecord`（`protocol=realtime_asr`、`resourceType=audio`、`resourceUnits=ms`）；未配价计 `unpriced` 且成本为 0 |
 | 每日限额 | `usage/DailyTokenCounter` + `RateLimiter` | ApiKey 级 `dailyTokenLimit`（Asia/Shanghai 自然日滚动，跨请求实际值记账）；分布式部署由宿主提供 `DailyTokenStore`（z-cache）实现 |
 | 受管凭据防呆 | `registry/LlmCredentialStore#applyManaged` | 配置面推送"从有变全空"时拒绝并保持旧快照（防配错库清空凭据） |
 | 凭据运行时热更 | `registry/CredentialOverrideService` + `z-llm-gateway-config` → `LlmRuntimeReconciler` | 三条路：① 控制面 `POST /z-llm/admin/credentials` 直接改上游凭据（覆盖层优先级最高，可落盘）；② 配置面 CRUD 后立即下发；③ 周期对账把 DB 变更同步进运行时（`config.reconcile-interval-seconds`）。删光供应商可显式清空，不必重启进程 |
@@ -96,7 +98,7 @@ z-llm-gateway/
 └── z-llm-gateway-admin/           # 控制面 REST + Thymeleaf 概览页（templates/z-llm-admin/index.html）
 ```
 
-代码体量实测：`src/main/java` 共 118 支（api 20 / core 54 / starter 9 / config 28 / admin 7）；`src/test/java` 的各模块支数**只点名不计数**（api 无测试，config 新建 mapper/auth/落库单测，core / starter / admin 有）—— 本仓 README 自守卫也落在 core 里，写死即漂。
+代码体量实测：`src/main/java` 共 122 支（api 20 / core 57 / starter 9 / config 29 / admin 7）；`src/test/java` 的各模块支数**只点名不计数**（api 无测试，config 新建 mapper/auth/落库单测，core / starter / admin 有）—— 本仓 README 自守卫也落在 core 里，写死即漂。
 
 下面几条差异都是 POM 与发布层面的实测事实（与 z-ctc 那类仓对照着看最容易踩）：
 
@@ -248,6 +250,7 @@ z.llm:
 | `GET /z-llm/admin/rate-limit` | 限流桶快照（含各 key 当日已用 token） |
 | `GET /z-llm/admin/records` | 调用明细查询（内存环形缓冲，重启清零）：`keyId` / `status` / `limit`（默认 100、封顶 1000）过滤，回 `bufferSize` / `dropped` |
 | `GET /z-llm/admin/usage` | 用量/成本台账（按 ApiKey 与 ApiKey+model 两级，`UsageLedger.snapshot()`） |
+| `GET /z-llm/admin/usage/ledger` | 持久化成本账本：查 `z_llm_gateway_usage_record` 按时间窗口聚合。参数 `from`/`to`（epoch ms / ISO / `yyyy-MM-dd`，日期型 `to` 次日 00:00，区间两端含）、`groupBy`（day/key/model/tenant/vendor/protocol/none，默认 day，东八区分桶）、`tenant`/`keyId`/`model`/`status`/`vendor`/`protocol`；默认最近 30 天，无 config 数据源时降级返回空 totals/buckets + `note` |
 | `GET /z-llm/admin/health` | `status` / `providers` / `credentials` |
 | `POST /z-llm/admin/credentials` | **运维覆盖层**：新增/改写一条上游凭据（`alias`/`vendor`/`apiKey`/`baseUrl`/`priority`/`allowedModels`），改完立即生效、不必重启；优先级高于静态配置与 DB 配置面，响应不回显 apiKey |
 | `DELETE /z-llm/admin/credentials/{alias}` | 撤掉一条覆盖层凭据，该 alias 回到静态配置/DB 配置面的版本 |
@@ -457,6 +460,15 @@ Asia/Shanghai 自然日滚动（`yyyyMMdd` 桶翻转，无定时任务），沿�
   实时价（忙时价缺哪档就落回基础价）。明细带 `price_tier`（PEAK / OFF_PEAK）
 - 缺价拒绝（`z.llm.reject-unpriced=true`）：没配价的模型在 prepare 阶段 403（`price_not_configured`），
   不再按 0 成本放行
+- 资源计量（实时 ASR）：WebSocket 会话结束（正常/失败/异常关闭均只结算一次）按会话时长（ms）与每分钟单价结算，
+  写 `UsageLedger.recordResource` 的 `resourceMillis` 桶与 `CallRecord`（`resourceType=audio`、`resourceUnit=ms`）；
+  单价来源：静态 `z.llm.realtime-asr.price-per-minute` 或 DB 模型 `extConfig` 的 `pricePerMinute` / `price_per_minute`，
+  未配价时 `unpriced=true`、成本 0
+- 持久化成本账本：`GET /z-llm/admin/usage/ledger` 基于 `DbCostLedgerService` 按时间窗口从 `z_llm_gateway_usage_record`
+  聚合（`UsageLedger` 仍是进程内快照；本端点回答"过去某段时间花了多少"），`groupBy` 支持 day/key/model/tenant/vendor/protocol/none，
+  返回 `totals` 与 `buckets`（requests/successRequests/failedRequests/tokens/cache tokens/unpricedRequests/peakRequests/cost/
+  avgDurationMs/avgTtftMs/firstStartedAtMs/lastStartedAtMs），东八区按天分桶；Embedding/Rerank 成功明细同步补齐
+  `priceVersion`/`priceTier`/cache 字段，失败路径（含 chat 非流式与流式、多模态、embedding、rerank）记入 `UsageLedger` 失败计数
 - 逐次调用明细（协议 / 凭据 / 用量 / TTFT / 状态 / 尝试次数 / 标价版本）进 `CallRecord`：环形缓冲
   （`z.llm.call-record-buffer-size`）供 `GET /z-llm/admin/records` 查询；引了 `z-llm-gateway-config`
   且数据源可用时，`DbUsageRecordSink` 守护线程异步批量落 `z_llm_gateway_usage_record`
@@ -501,6 +513,7 @@ Asia/Shanghai 自然日滚动（`yyyyMMdd` 桶翻转，无定时任务），沿�
 | `embedding-vendor` | 未设 | 裸 embedding 模型名归属的 vendor |
 | `rerank-vendor` | 未设 | 裸 rerank 模型名归属的 vendor（目前只有 `dashscope` 可 rerank） |
 | `max-rerank-batch` | `0`（不限） | 单次 `/v1/rerank` 文档条数上限，超出 400 |
+| `realtime-asr.price-per-minute` | 未设 | 实时 ASR 每分钟单价（币种同 `z.llm.currency`）；未配价按未计价结算（`unpriced=true`、成本 0）。DB 模型 `extConfig` 可用 `pricePerMinute` / `price_per_minute` 覆盖 |
 | `call-record-buffer-size` | `1000` | 内存环形缓冲容量（调用明细，每条约 400B 堆）；admin `/records` 的数据源 |
 | `reject-unpriced` | `false` | 缺价拒绝：`true` 时未配价模型直接 403（`price_not_configured`），chat / stream / embeddings / rerank / 多模态全部前置拦截 |
 | `image-token-estimate-per-image` | `0`（不拆分） | 每张图片输入的 token 估算值；上游 usage 不单列图片 token，只能按张数折算走图片输入价，0 = 图片 token 随 prompt 价 |
@@ -527,7 +540,7 @@ mvn -B test                          # 全 reactor
 `-am` 不是可省的：不带它时 `z-llm-gateway-api` 会从本地 m2 解析到已发布的旧 jar，新增的 DTO 直接
 `NoClassDefFoundError`。改过 `z-llm-gateway-api` 后要让消费方看到，需要 `mvn install`。
 
-静态计数（`grep @Test` 实测，**不含**本仓 README 自守卫 `ReadmeClaimsTest`；2026-12-02 P0 计量与限额 + P1 价格体系落地后 core 由 191 → 229、admin 由 8 → 13，P2 协议扩展落地后 core 229 → 240，凭据白名单语义/显式清空/运维覆盖层/运行时对账/分布式限流/中文感知 token 估算/假上游端到端补齐后 core 240 → 275，DB 模型目录驱动（CatalogAwareLlmProvider + 目录型路由）落地后 core 275 → 282，缓存 token 计价 + 忙闲分档落地后 core 282 → 307）：`z-llm-gateway-core` 307 个测试方法、`z-llm-gateway-starter` 3、`z-llm-gateway-admin` 13。
+静态计数（`grep @Test` 实测，**不含**本仓 README 自守卫 `ReadmeClaimsTest`；2026-12-02 P0 计量与限额 + P1 价格体系落地后 core 由 191 → 229、admin 由 8 → 13，P2 协议扩展落地后 core 229 → 240，凭据白名单语义/显式清空/运维覆盖层/运行时对账/分布式限流/中文感知 token 估算/假上游端到端补齐后 core 240 → 275，DB 模型目录驱动（CatalogAwareLlmProvider + 目录型路由）落地后 core 275 → 282，缓存 token 计价 + 忙闲分档落地后 core 282 → 307，持久化成本账本 + 实时 ASR 计量 + 失败台账补齐后 core 307 → 312）：`z-llm-gateway-core` 312 个测试方法、`z-llm-gateway-starter` 8、`z-llm-gateway-admin` 17、`z-llm-gateway-config` 31。
 下表是同日全 reactor 跑通的 surefire 读数——两个数一个是静态计数、一个是运行汇总，
 口径不同，不要互相校正（`ProviderInvokerBudgetTest` 的 6 个方法与静态计数一致，
 差额来自 `@ParameterizedTest` 一类不由 `@Test` 计数的用法）：
@@ -611,8 +624,9 @@ repo1 上 `z-llm`/`z-llm-gateway-starter`/`z-llm-gateway-core` 的 `0.1.7` POM �
 - ApiKey 与凭据的**静态配置**（yml/环境变量）改了仍要重启才能生效；运行期改动走的是另外两条路：
   控制面覆盖层（`POST /z-llm/admin/credentials`，可落盘）与 DB 配置面下发（CRUD 后立即生效 + 周期对账）。
   容器里环境变量是启动时注入的，改 yml 不换手段就是重启
-- 用量台账（`UsageLedger` 的累计口径）仍是单实例内存态，进程重启即清零（调用明细另有 `DbUsageRecordSink`
-  落库可回看）；限流的 RPM/TPM/并发与每日 token 计数已可放到 z-cache（`zcache.enabled=true`），
+- 用量台账（`UsageLedger` 的累计口径）仍是单实例内存态，进程重启即清零；历史窗口成本核算走持久化成本账本
+  `GET /z-llm/admin/usage/ledger`（读 `z_llm_gateway_usage_record`，无数据源时降级带 `note`）。`CallRecord` 的
+  `resourceType/resourceUnits/resourceUnit` 当前仅在内存明细返回，未落 DB 列；实时 ASR 的资源时长落在 `duration_ms`；限流的 RPM/TPM/并发与每日 token 计数已可放到 z-cache（`zcache.enabled=true`），
   未开时是进程内桶，单实例语义完整、多实例各记各的
 - 配置面受管凭据推送仍有"从有变全空"防呆闸：非显式来源（定时对账、手动同步）推空集会被拒绝并保持旧快照；
   用户在控制面显式删光供应商时走的是显式清空路径，不受此闸约束
