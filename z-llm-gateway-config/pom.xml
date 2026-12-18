@@ -89,12 +89,6 @@
             <artifactId>z-util-core</artifactId>
         </dependency>
 
-        <!-- Swagger / OpenAPI 注解 (io.swagger.core.v3 / oas.annotations) -->
-        <dependency>
-            <groupId>io.swagger.core.v3</groupId>
-            <artifactId>swagger-annotations</artifactId>
-            <version>${swagger.v3.version}</version>
-        </dependency>
         <dependency>
             <groupId>io.github.yuku123</groupId>
             <artifactId>z-meta-api</artifactId>
