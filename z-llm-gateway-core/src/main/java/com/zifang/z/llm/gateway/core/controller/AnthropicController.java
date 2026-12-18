@@ -14,7 +14,7 @@ import com.zifang.z.llm.gateway.core.credential.AuthorizationExtractor;
 import com.zifang.z.llm.gateway.core.mapper.AnthropicRequestMapper;
 import com.zifang.z.llm.gateway.core.service.ChatGatewayService;
 import com.zifang.z.llm.gateway.core.service.RateLimiter;
-import com.zifang.z.llm.gateway.core.usage.TokenEstimator;
+import com.zifang.util.text.token.TokenEstimator;
 import com.zifang.z.meta.api.annotation.BizApi;
 import com.zifang.z.meta.api.annotation.BizField;
 import com.zifang.z.meta.api.annotation.BizParam;

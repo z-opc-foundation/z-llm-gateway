@@ -52,7 +52,7 @@ Anthropic 的话，网关负责鉴权（自己签发的 ApiKey）、模型路由
 | 受管凭据防呆 | `registry/LlmCredentialStore#applyManaged` | 配置面推送"从有变全空"时拒绝并保持旧快照（防配错库清空凭据） |
 | 凭据运行时热更 | `registry/CredentialOverrideService` + `z-llm-gateway-config` → `LlmRuntimeReconciler` | 三条路：① 控制面 `POST /z-llm/admin/credentials` 直接改上游凭据（覆盖层优先级最高，可落盘）；② 配置面 CRUD 后立即下发；③ 周期对账把 DB 变更同步进运行时（`config.reconcile-interval-seconds`）。删光供应商可显式清空，不必重启进程 |
 | 分布式限流 | `usage/DistributedCounterStore` + `usage/ZCacheCounterStore` | RPM/TPM 窗口桶与并发占用可落在 z-cache 上，多实例口径一致；共享存储故障时**放行**（限流是保护措施，不该变成可用性故障） |
-| token 估算 | `usage/TokenEstimator` | `count_tokens` 按字符形态分档（CJK 约 1 字 1 token），不再用固定"4 字符 1 token"低估中文 |
+| token 估算 | `z-util-text` 的 `com.zifang.util.text.token.TokenEstimator` | `count_tokens` 按字符形态分档（CJK 约 1 字 1 token），不再用固定"4 字符 1 token"低估中文 |
 | 价格体系 | `usage/PriceResolver` + `PriceRegistry` + `z-llm-gateway-config` → `LlmPriceService` | 三价（输入/输出/图片输入）+ 售价折扣 + 版本化标价（`z_llm_gateway_price`，调价即插新版本行留调价记录）；受管价优先于静态 `pricing`，调价后立即生效 |
 | 缺价拒绝 | `z.llm.reject-unpriced` | 打开后没配价的模型 403（`price_not_configured`），不再按 0 成本放行 |
 | 授权边界 | `auth/AccessControl` | 强制 ApiKey 的 `allowed-models` / `allowed-vendors` 白名单与 `max-tokens-limit` |
@@ -98,7 +98,7 @@ z-llm-gateway/
 └── z-llm-gateway-admin/           # 控制面 REST + Thymeleaf 概览页（templates/z-llm-admin/index.html）
 ```
 
-代码体量实测：`src/main/java` 共 122 支（api 20 / core 57 / starter 9 / config 29 / admin 7）；`src/test/java` 的各模块支数**只点名不计数**（api 无测试，config 新建 mapper/auth/落库单测，core / starter / admin 有）—— 本仓 README 自守卫也落在 core 里，写死即漂。
+代码体量实测：`src/main/java` 共 121 支（api 20 / core 56 / starter 9 / config 29 / admin 7）；`src/test/java` 的各模块支数**只点名不计数**（api 无测试，config 新建 mapper/auth/落库单测，core / starter / admin 有）—— 本仓 README 自守卫也落在 core 里，写死即漂。
 
 下面几条差异都是 POM 与发布层面的实测事实（与 z-ctc 那类仓对照着看最容易踩）：
 
