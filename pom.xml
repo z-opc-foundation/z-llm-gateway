@@ -252,7 +252,7 @@
             <dependency>
                 <groupId>io.github.yuku123</groupId>
                 <artifactId>z-util-core</artifactId>
-                <version>1.2.15</version>
+                <version>1.2.19</version>
             </dependency>
             <dependency>
                 <groupId>io.github.yuku123</groupId>
@@ -262,12 +262,12 @@
             <dependency>
                 <groupId>io.github.yuku123</groupId>
                 <artifactId>z-util-parser-json</artifactId>
-                <version>1.2.15</version>
+                <version>1.2.19</version>
             </dependency>
             <dependency>
                 <groupId>io.github.yuku123</groupId>
                 <artifactId>z-util-dsl-kernel</artifactId>
-                <version>1.2.15</version>
+                <version>1.2.19</version>
             </dependency>
             <dependency>
                 <groupId>io.github.yuku123</groupId>

@@ -120,7 +120,7 @@ public class DbRealtimeAsrTargetResolver implements RealtimeAsrTargetResolver {
             if (!StringUtils.hasText(endpoint)) {
                 endpoint = provider.getBaseUrl();
             }
-            endpoint = endpoint == null ? null : endpoint.trim();
+            endpoint = StringUtil.trim(endpoint);
             if (endpoint == null || endpoint.isEmpty()) {
                 log.warn("[z-llm] Realtime ASR rejected: model={} endpoint missing", service);
                 return null;
