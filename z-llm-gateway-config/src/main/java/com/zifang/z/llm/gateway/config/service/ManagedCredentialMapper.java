@@ -1,6 +1,7 @@
 package com.zifang.z.llm.gateway.config.service;
 
 import com.zifang.z.llm.gateway.api.dto.LlmCredential;
+import com.zifang.util.core.lang.StringUtil;
 import com.zifang.z.llm.gateway.api.dto.LlmModelCard;
 import com.zifang.z.llm.gateway.api.dto.Vendor;
 import com.zifang.z.llm.gateway.config.entity.LlmModel;
@@ -97,7 +98,7 @@ public final class ManagedCredentialMapper {
     /** LlmModel 行 → 模型卡. 能力位: chat 型默认带 chat/stream, 功能调用/视觉按标志位. */
     private static LlmModelCard toCard(LlmModel m) {
         List<String> caps = new ArrayList<>();
-        String type = m.getModelType() == null ? "" : m.getModelType().trim().toLowerCase();
+        String type = StringUtil.trimToEmpty(m.getModelType()).toLowerCase();
         boolean chat = type.isEmpty() || "chat".equals(type);
         if (chat) {
             caps.add("chat");
