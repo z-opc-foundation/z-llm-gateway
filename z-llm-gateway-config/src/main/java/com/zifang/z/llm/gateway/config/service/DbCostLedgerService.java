@@ -19,6 +19,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.zifang.util.core.lang.StringUtil;
 
 /**
  * 持久化成本账本：基于 {@code z_llm_gateway_usage_record} 按时间窗口与维度聚合。
@@ -196,7 +197,7 @@ public class DbCostLedgerService implements UsageCostLedger {
     }
 
     private static boolean hasText(String v) {
-        return v != null && !v.trim().isEmpty();
+        return StringUtil.isNotBlank(v);
     }
 
     /** 一组调用的聚合指标。 */

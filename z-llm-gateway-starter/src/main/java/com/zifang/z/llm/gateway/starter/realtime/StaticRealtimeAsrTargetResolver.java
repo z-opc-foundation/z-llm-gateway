@@ -3,6 +3,7 @@ package com.zifang.z.llm.gateway.starter.realtime;
 import com.zifang.z.llm.gateway.core.properties.GatewayProperties;
 import com.zifang.z.llm.gateway.core.realtime.RealtimeAsrTarget;
 import com.zifang.z.llm.gateway.core.realtime.RealtimeAsrTargetResolver;
+import com.zifang.util.core.lang.StringUtil;
 
 /**
  * 静态配置兜底的实时 ASR 目标解析：读 {@code z.llm.realtime-asr.*}。
@@ -64,10 +65,6 @@ public class StaticRealtimeAsrTargetResolver implements RealtimeAsrTargetResolve
     }
 
     private static String trim(String v) {
-        if (v == null) {
-            return null;
-        }
-        String t = v.trim();
-        return t.isEmpty() ? null : t;
+        return StringUtil.trimToNull(v);
     }
 }

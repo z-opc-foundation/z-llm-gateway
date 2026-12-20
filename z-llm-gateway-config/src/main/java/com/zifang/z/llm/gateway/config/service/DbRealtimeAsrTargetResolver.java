@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
+import com.zifang.util.core.lang.StringUtil;
 
 /**
  * 实时 ASR 目标解析（DB 优先，静态配置兜底）：
@@ -235,10 +236,6 @@ public class DbRealtimeAsrTargetResolver implements RealtimeAsrTargetResolver {
     }
 
     private static String trim(String v) {
-        if (v == null) {
-            return null;
-        }
-        String t = v.trim();
-        return t.isEmpty() ? null : t;
+        return StringUtil.trimToNull(v);
     }
 }

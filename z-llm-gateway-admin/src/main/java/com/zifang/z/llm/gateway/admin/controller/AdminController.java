@@ -35,6 +35,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import com.zifang.util.core.lang.NumberUtil;
+import com.zifang.util.core.lang.StringUtil;
 
 /**
  * 控制面 REST 端点 — 在 /z-llm/admin/* 下, 与 OpenAI/Anthropic 公网端点隔离.
@@ -377,26 +379,32 @@ public class AdminController {
         if (v == null) {
             return null;
         }
-        if (v instanceof Number) {
-            return ((Number) v).longValue();
+        Long parsed = NumberUtil.toLongOrNull(v);
+        if (parsed == null) {
+            if (StringUtil.isBlank(StringUtil.toString(v))) {
+                return null;
+            }
+            throw new NumberFormatException(String.valueOf(v));
         }
-        String s = String.valueOf(v).trim();
-        return s.isEmpty() ? null : Long.valueOf(s);
+        return parsed;
     }
 
     private static Integer toInt(Object v) {
         if (v == null) {
             return null;
         }
-        if (v instanceof Number) {
-            return ((Number) v).intValue();
+        Integer parsed = NumberUtil.toIntOrNull(v);
+        if (parsed == null) {
+            if (StringUtil.isBlank(StringUtil.toString(v))) {
+                return null;
+            }
+            throw new NumberFormatException(String.valueOf(v));
         }
-        String s = String.valueOf(v).trim();
-        return s.isEmpty() ? null : Integer.valueOf(s);
+        return parsed;
     }
 
     private static String str(Object v) {
-        return v == null ? null : String.valueOf(v);
+        return StringUtil.toString(v);
     }
 
     private static List<String> strList(Object v) {
