@@ -1,6 +1,7 @@
 package com.zifang.z.llm.gateway.config.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.zifang.util.core.lang.StringUtil;
 import com.zifang.z.llm.gateway.config.entity.LlmGatewayPrice;
 import com.zifang.z.llm.gateway.config.mapper.LlmGatewayPriceMapper;
 import com.zifang.z.llm.gateway.core.usage.PriceRegistry;
@@ -101,7 +102,7 @@ public class LlmPriceService {
         if (priceMapper == null) {
             throw new IllegalStateException("price mapper not available (no datasource)");
         }
-        String key = row.getModelKey() == null ? null : row.getModelKey().trim();
+        String key = StringUtil.trim(row.getModelKey());
         if (key == null || key.isEmpty()) {
             throw new IllegalArgumentException("modelKey is required");
         }
